@@ -1,6 +1,7 @@
 mod conn;
 mod platform;
 mod protocol;
+mod secure;
 mod session;
 mod usbmux;
 
@@ -40,6 +41,12 @@ struct Args {
     /// Where system audio plays: the iPad (computer muted) or the computer; a three-finger tap on the iPad toggles it
     #[arg(long, value_enum, default_value = "ipad")]
     audio: protocol::AudioMode,
+    /// Accept pairing requests from new devices without asking in the terminal
+    #[arg(long)]
+    pair: bool,
+    /// Name shown on the iPad (default: the computer's host name)
+    #[arg(long)]
+    name: Option<String>,
     /// List usbmuxd devices and exit
     #[arg(long)]
     list: bool,
@@ -96,13 +103,15 @@ fn run(args: Args) -> Result<()> {
     let params = platform::StreamParams { width: ew & !1, height: eh & !1, fps: args.fps, bitrate_kbps: args.bitrate };
 
     let audio_mode = std::sync::atomic::AtomicU8::new(args.audio as u8);
+    let sec = secure::Security::load(args.name.clone(), args.pair)?;
+    let require_secure = args.target != "usb";
     let mut last_err = String::new();
     loop {
         match connect(&args) {
             Ok(c) => {
                 last_err.clear();
                 eprintln!("client connected");
-                if let Err(e) = session::run(c, display.as_ref(), &params, &audio_mode) {
+                if let Err(e) = session::run(c, display.as_ref(), &params, &audio_mode, &sec, require_secure) {
                     eprintln!("session ended: {e:#}");
                 }
             }

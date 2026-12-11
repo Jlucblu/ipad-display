@@ -3,3 +3,7 @@
 "Port %u is busy: %s" = "Port %u is busy: %s";
 "Sound: computer" = "Sound: computer";
 "Sound: iPad" = "Sound: iPad";
+"New computer" = "New computer";
+"“%@” wants to connect.\n\nCode: %@\nMake sure the computer shows the same code." = "“%@” wants to connect.\n\nCode: %@\nMake sure the computer shows the same code.";
+"Allow" = "Allow";
+"Cancel" = "Cancel";

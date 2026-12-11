@@ -18,6 +18,7 @@ extern "C" {
         err: *mut c_char, err_len: usize,
     ) -> *mut c_void;
     fn ipd_mac_stream_request_keyframe(h: *mut c_void);
+    fn ipd_mac_stream_set_bitrate(h: *mut c_void, kbps: u32);
     fn ipd_mac_stream_stop(h: *mut c_void);
     fn ipd_mac_pointer(display: u32, action: i32, button: i32, x: f64, y: f64);
     fn ipd_mac_scroll(display: u32, dx: f64, dy: f64);
@@ -87,6 +88,9 @@ unsafe impl Sync for MacStream {}
 impl Stream for MacStream {
     fn request_keyframe(&self) {
         unsafe { ipd_mac_stream_request_keyframe(self.handle) }
+    }
+    fn set_bitrate(&self, kbps: u32) {
+        unsafe { ipd_mac_stream_set_bitrate(self.handle, kbps) }
     }
     fn pointer(&self, action: PointerAction, button: MouseButton, x: f64, y: f64) {
         let a = match action {

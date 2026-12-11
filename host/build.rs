@@ -1,4 +1,12 @@
 fn main() {
+    // Monocypher: the same crypto code the iPad app uses (X25519, XChaCha20-Poly1305, BLAKE2b)
+    println!("cargo:rerun-if-changed=../third_party/monocypher/monocypher.c");
+    cc::Build::new()
+        .file("../third_party/monocypher/monocypher.c")
+        .include("../third_party/monocypher")
+        .opt_level(3)
+        .compile("monocypher");
+
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if os == "macos" {
         println!("cargo:rerun-if-changed=src/platform/macos_shim.m");

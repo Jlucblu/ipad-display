@@ -2,3 +2,7 @@
 "Port %u is busy: %s" = "Порт %u занят: %s";
 "Sound: computer" = "Звук: компьютер";
 "Sound: iPad" = "Звук: iPad";
+"New computer" = "Новый компьютер";
+"“%@” wants to connect.\n\nCode: %@\nMake sure the computer shows the same code." = "«%@» хочет подключиться.\n\nКод: %@\nУбедитесь, что на компьютере показан тот же код.";
+"Allow" = "Разрешить";
+"Cancel" = "Отмена";

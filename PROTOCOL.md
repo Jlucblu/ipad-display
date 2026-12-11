@@ -27,6 +27,32 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x86 | AUDIO | PCM, signed 16-bit **little-endian**, interleaved (~5 ms per message) |
 | 0x87 | AUDIO_STATE | u8 audio mode now in effect (reply to AUDIO_MODE, and once after HELLO) |
 
+## Secure channel (network connections)
+
+Over Wi-Fi/LAN the client starts with a handshake instead of HELLO; over USB (usbmuxd — the client sees a
+loopback peer) it may send HELLO in the clear. A host connecting over the network rejects clear-text clients.
+
+| Step | Dir | Type | Payload |
+|---|---|---|---|
+| 1 | C→H | 0x10 SEC_HELLO | u8 version (1) · 32 B static key · 32 B ephemeral key · UTF-8 device name |
+| 2 | H→C | 0x90 SEC_HELLO | u8 version (1) · 32 B static key · 32 B ephemeral key · 32 B commit = BLAKE2b-256(n_h) · UTF-8 name |
+| 3 | C→H | 0x11 SEC_NONCE | 32 B random n_c |
+| 4 | H→C | 0x91 SEC_NONCE | 32 B n_h (the client checks it against the commit) |
+| 5 | both | 0x12 / 0x92 SEC_CONFIRM | *encrypted* · u8 accepted (1/0) |
+
+Keys are X25519. With `T = "ipad-display/1" ‖ C_static ‖ C_eph ‖ H_static ‖ H_eph ‖ n_c ‖ n_h`:
+
+- `K = BLAKE2b-512(T ‖ X25519(C_eph,H_eph) ‖ X25519(C_static,H_static) ‖ X25519(C_eph,H_static) ‖ X25519(C_static,H_eph))`,
+  client→host key = `K[0..32]`, host→client key = `K[32..64]`;
+- pairing code = `BLAKE2b-64("sas" ‖ T)` as a big-endian u64, mod 1 000 000, shown as six digits.
+
+A side whose stored list already contains the peer's static key accepts on its own; otherwise it shows the
+code and asks the user. The host commits to n_h before it sees n_c, so a man in the middle cannot grind
+its keys to make the codes on both screens match. Both sides then remember the peer's static key.
+
+After step 4 every message is encrypted: `u32 BE length` · XChaCha20-Poly1305(type ‖ payload) · 16 B tag,
+with a per-direction 24-byte nonce = u64 little-endian message counter (from 0) followed by zeros.
+
 Gestures (tap, long press, two fingers) are recognized by the client; the host only receives mouse events,
 so an OS adapter just needs to move the cursor, press buttons and scroll.
 

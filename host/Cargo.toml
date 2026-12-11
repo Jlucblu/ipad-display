@@ -7,6 +7,8 @@ edition = "2021"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 plist = "1"
+getrandom = "0.3"
+gethostname = "1"
 
 [build-dependencies]
 cc = "1"

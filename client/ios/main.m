@@ -51,6 +51,7 @@
     _client.screenHeight = (uint16_t)MIN(px.width, px.height);
     _client.maxFps = 60;
     _client.audioEnabled = YES;
+    _client.deviceName = UIDevice.currentDevice.name;
     _mouse = [[IPDTouchMouse alloc] initWithView:self.view client:_client];
     __weak IPDViewController *weakSelf = self;
     _mouse.onThreeFingerTap = ^{ [weakSelf cycleAudioMode]; };
@@ -106,6 +107,20 @@
     [_toast.layer removeAllAnimations];
     _toast.alpha = 1;
     [UIView animateWithDuration:0.4 delay:1.4 options:0 animations:^{ self->_toast.alpha = 0; } completion:nil];
+}
+
+- (void)ipdClientPairingRequestFrom:(NSString *)host code:(NSString *)code reply:(void (^)(BOOL))reply {
+    NSString *msg = [NSString stringWithFormat:NSLocalizedString(@"“%@” wants to connect.\n\nCode: %@\nMake sure the computer shows the same code.", nil), host, code];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:NSLocalizedString(@"New computer", nil)
+                                                               message:msg
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", nil) style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { reply(NO); }]];
+    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Allow", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { reply(YES); }]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)ipdClientPairingFinished {
+    if ([self.presentedViewController isKindOfClass:UIAlertController.class]) [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }

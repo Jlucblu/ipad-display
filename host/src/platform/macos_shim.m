@@ -365,6 +365,16 @@ void *ipd_mac_stream_start(uint32_t displayID, uint32_t w, uint32_t h, uint32_t 
     }
 }
 
+// Changes the encoder's target bitrate on the fly (adaptive bitrate for Wi-Fi).
+void ipd_mac_stream_set_bitrate(void *h, uint32_t kbps) {
+    IPDStream *s = (__bridge IPDStream *)h;
+    dispatch_async(s->_q, ^{
+        if (atomic_load(&s->_stopped) || !s->_enc) return;
+        setProp(s->_enc, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(kbps * 1000));
+        setProp(s->_enc, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFTypeRef)@[@(kbps * 1000 / 8 * 3 / 2), @1]);
+    });
+}
+
 void ipd_mac_stream_request_keyframe(void *h) {
     IPDStream *s = (__bridge IPDStream *)h;
     atomic_store(&s->_forceKey, true);

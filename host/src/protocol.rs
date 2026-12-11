@@ -13,6 +13,9 @@ pub mod c2h {
     pub const POINTER: u8 = 0x05;
     pub const SCROLL: u8 = 0x06;
     pub const AUDIO_MODE: u8 = 0x07;
+    pub const SEC_HELLO: u8 = 0x10;
+    pub const SEC_NONCE: u8 = 0x11;
+    pub const SEC_CONFIRM: u8 = 0x12;
 }
 
 pub mod h2c {
@@ -23,6 +26,9 @@ pub mod h2c {
     pub const AUDIO_CONFIG: u8 = 0x85;
     pub const AUDIO: u8 = 0x86;
     pub const AUDIO_STATE: u8 = 0x87;
+    pub const SEC_HELLO: u8 = 0x90;
+    pub const SEC_NONCE: u8 = 0x91;
+    pub const SEC_CONFIRM: u8 = 0x92;
 }
 
 /// Writes a message with a single write to avoid small packets.
@@ -37,16 +43,23 @@ pub fn write_msg(w: &mut dyn Write, ty: u8, parts: &[&[u8]]) -> io::Result<()> {
     w.write_all(&buf)
 }
 
-pub fn read_msg(r: &mut dyn Read) -> Result<(u8, Vec<u8>)> {
-    let mut hdr = [0u8; 5];
+/// Reads one length-prefixed frame body (type + payload, or the encrypted form of it).
+pub fn read_frame(r: &mut dyn Read) -> Result<Vec<u8>> {
+    let mut hdr = [0u8; 4];
     r.read_exact(&mut hdr)?;
-    let len = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+    let len = u32::from_be_bytes(hdr) as usize;
     if len == 0 || len > MAX_MSG {
         bail!("invalid message length {len}");
     }
-    let mut payload = vec![0u8; len - 1];
-    r.read_exact(&mut payload)?;
-    Ok((hdr[4], payload))
+    let mut body = vec![0u8; len];
+    r.read_exact(&mut body)?;
+    Ok(body)
+}
+
+pub fn read_msg(r: &mut dyn Read) -> Result<(u8, Vec<u8>)> {
+    let mut body = read_frame(r)?;
+    let ty = body.remove(0);
+    Ok((ty, body))
 }
 
 pub struct Hello {

@@ -1,0 +1,94 @@
+#import "IPDSecure.h"
+#import "monocypher.h"
+
+void ipd_cipher_init(IPDCipher *c, const uint8_t key[32]) {
+    memcpy(c->key, key, 32);
+    c->counter = 0;
+}
+
+static void nextNonce(IPDCipher *c, uint8_t nonce[24]) {
+    memset(nonce, 0, 24);
+    uint64_t n = c->counter++;
+    for (int i = 0; i < 8; i++) nonce[i] = (uint8_t)(n >> (8 * i)); // little-endian
+}
+
+void ipd_cipher_seal(IPDCipher *c, uint8_t *buf, size_t n) {
+    uint8_t nonce[24];
+    nextNonce(c, nonce);
+    crypto_aead_lock(buf, buf + n, c->key, nonce, NULL, 0, buf, n);
+}
+
+BOOL ipd_cipher_open(IPDCipher *c, uint8_t *buf, size_t n) {
+    if (n < 16) return NO;
+    uint8_t nonce[24];
+    nextNonce(c, nonce);
+    return crypto_aead_unlock(buf, buf + n - 16, c->key, nonce, NULL, 0, buf, n - 16) == 0;
+}
+
+void ipd_cipher_wipe(IPDCipher *c) { crypto_wipe(c, sizeof *c); }
+void ipd_x25519_public(uint8_t pk[32], const uint8_t sk[32]) { crypto_x25519_public_key(pk, sk); }
+void ipd_x25519(uint8_t shared[32], const uint8_t sk[32], const uint8_t pk[32]) { crypto_x25519(shared, sk, pk); }
+void ipd_blake2b(uint8_t *out, size_t outLen, const uint8_t *msg, size_t len) { crypto_blake2b(out, outLen, msg, len); }
+void ipd_wipe(void *p, size_t n) { crypto_wipe(p, n); }
+
+static NSString *const kTrustedKey = @"ipd.trustedHosts"; // hex public key → computer name
+
+static NSString *hexString(const uint8_t *b, size_t n) {
+    NSMutableString *s = [NSMutableString stringWithCapacity:n * 2];
+    for (size_t i = 0; i < n; i++) [s appendFormat:@"%02x", b[i]];
+    return s;
+}
+
+@implementation IPDSecure {
+    uint8_t _sk[32], _pk[32];
+    NSLock *_lock;
+}
+
++ (instancetype)shared {
+    static IPDSecure *s;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ s = [IPDSecure new]; });
+    return s;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) {
+        _lock = [NSLock new];
+        // The secret key lives in a file: a fake-signed app may lack the entitlements the Keychain wants.
+        NSURL *dir = [[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject
+                      URLByAppendingPathComponent:@"ipad-display"];
+        [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSURL *file = [dir URLByAppendingPathComponent:@"identity.key"];
+        NSData *d = [NSData dataWithContentsOfURL:file];
+        if (d.length == 32) {
+            memcpy(_sk, d.bytes, 32);
+        } else {
+            arc4random_buf(_sk, 32);
+            [[NSData dataWithBytes:_sk length:32] writeToURL:file atomically:YES];
+        }
+        ipd_x25519_public(_pk, _sk);
+    }
+    return self;
+}
+
+- (void)copySecretKey:(uint8_t[32])sk publicKey:(uint8_t[32])pk {
+    memcpy(sk, _sk, 32);
+    memcpy(pk, _pk, 32);
+}
+
+- (NSString *)trustedNameForKey:(const uint8_t[32])pk {
+    [_lock lock];
+    NSString *name = [NSUserDefaults.standardUserDefaults dictionaryForKey:kTrustedKey][hexString(pk, 32)];
+    [_lock unlock];
+    return name;
+}
+
+- (void)trustKey:(const uint8_t[32])pk name:(NSString *)name {
+    [_lock lock];
+    NSMutableDictionary *d = [[NSUserDefaults.standardUserDefaults dictionaryForKey:kTrustedKey] mutableCopy] ?: [NSMutableDictionary dictionary];
+    d[hexString(pk, 32)] = name ?: @"";
+    [NSUserDefaults.standardUserDefaults setObject:d forKey:kTrustedKey];
+    [_lock unlock];
+}
+
+@end

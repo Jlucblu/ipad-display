@@ -2,7 +2,8 @@ use crate::conn::Conn;
 use crate::platform::{
     now_us, start_audio, AudioCapture, AudioPacket, Display, Event, MouseButton, PointerAction, Sink, Stream, StreamParams,
 };
-use crate::protocol::{c2h, h2c, read_msg, write_msg, AudioMode, Hello, VERSION};
+use crate::protocol::{c2h, h2c, read_msg, AudioMode, Hello, VERSION};
+use crate::secure::{Rx, Security, Tx};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -15,6 +16,46 @@ use std::time::Duration;
 const QUEUE_DEPTH: usize = 3;
 /// ~5 ms per packet: about 0.3 s of slack before audio is dropped.
 const AUDIO_QUEUE_DEPTH: usize = 64;
+/// Frequent tiny pings keep the iPad's Wi-Fi radio from dozing between frames (and keep RTT fresh).
+const PING_INTERVAL_US: u64 = 100_000;
+
+/// Adaptive bitrate: back off fast when frames pile up, creep back up when the link is calm.
+/// Over USB the link never congests, so it simply stays at the maximum.
+struct RateControl {
+    max: u32,
+    cur: u32,
+    calm: u32,
+}
+
+impl RateControl {
+    const MIN_KBPS: u32 = 2000;
+
+    fn new(max: u32) -> Self {
+        RateControl { max, cur: max, calm: 0 }
+    }
+
+    /// Called once per second with the window just measured; returns a new target if it changed.
+    fn update(&mut self, w: Window) -> Option<u32> {
+        if w.frames < 10 {
+            return None; // static screen: nothing to judge
+        }
+        let next = if w.dropped > 0 || w.p95_ms > 80.0 {
+            self.calm = 0;
+            (self.cur * 7 / 10).max(Self::MIN_KBPS)
+        } else if w.p95_ms < 35.0 {
+            self.calm += 1;
+            if self.calm >= 2 { (self.cur * 115 / 100).min(self.max) } else { self.cur }
+        } else {
+            self.calm = 0;
+            self.cur
+        };
+        if next == self.cur {
+            return None;
+        }
+        self.cur = next;
+        Some(next)
+    }
+}
 
 #[derive(Default)]
 struct Stats {
@@ -24,6 +65,17 @@ struct Stats {
     encode: Vec<u64>,
     frames: u32,
     bytes: u64,
+    dropped: u32,
+    /// current encoder target, kbit/s
+    target_kbps: u32,
+    /// the window that the last report() summarized, for the bitrate controller
+    last: Window,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Window {
+    frames: u32,
+    p95_ms: f64,
     dropped: u32,
 }
 
@@ -43,12 +95,14 @@ impl Stats {
             self.rtt_us as f64 / 1000.0,
             self.dropped,
         );
+        let tgt = self.target_kbps as f64 / 1000.0;
         let ru = format!(
-            "{fps} fps  {mbps:.1} Мбит/с  задержка {lat:.1} мс (p95 {p95:.1})  захват+кодер {enc:.1} мс  rtt {rtt:.1} мс  пропущено {dropped}"
+            "{fps} fps  {mbps:.1}/{tgt:.0} Мбит/с  задержка {lat:.1} мс (p95 {p95:.1})  захват+кодер {enc:.1} мс  rtt {rtt:.1} мс  пропущено {dropped}"
         );
         let en = format!(
-            "{fps} fps  {mbps:.1} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
+            "{fps} fps  {mbps:.1}/{tgt:.0} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
         );
+        self.last = Window { frames: self.frames, p95_ms: p95, dropped: self.dropped };
         let s = (en.clone(), if client_ru { ru } else { en });
         self.latency.clear();
         self.encode.clear();
@@ -90,18 +144,40 @@ impl Audio<'_> {
     }
 }
 
-fn send(w: &Mutex<Box<dyn Conn>>, ty: u8, parts: &[&[u8]]) -> std::io::Result<()> {
-    let mut g = w.lock().unwrap();
-    write_msg(&mut **g, ty, parts)
+fn send(w: &Mutex<Tx>, ty: u8, parts: &[&[u8]]) -> std::io::Result<()> {
+    w.lock().unwrap().send(ty, parts)
 }
 
-pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams, audio_mode: &AtomicU8) -> Result<()> {
+pub fn run(
+    conn: Box<dyn Conn>,
+    display: &dyn Display,
+    base: &StreamParams,
+    audio_mode: &AtomicU8,
+    sec: &Security,
+    require_secure: bool,
+) -> Result<()> {
     conn.tune();
     conn.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
     let mut reader = conn.try_clone_conn()?;
-    let writer = Mutex::new(conn);
+    let mut writer = conn;
 
+    // Over the network the client opens with the secure handshake; over USB it may start with HELLO.
     let (ty, payload) = read_msg(&mut *reader)?;
+    let (mut link_rx, link_tx, ty, payload) = if ty == c2h::SEC_HELLO {
+        let (txc, rxc, name) = sec.handshake(&mut reader, &mut writer, &payload)?;
+        reader.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
+        eprintln!("link: encrypted, device '{name}'");
+        let mut rx = Rx { conn: reader, cipher: Some(rxc) };
+        let (ty, payload) = rx.recv()?;
+        (rx, Tx { conn: writer, cipher: Some(txc) }, ty, payload)
+    } else {
+        if require_secure {
+            bail!("the client did not start an encrypted session (update the iPad app)");
+        }
+        eprintln!("link: plain (USB)");
+        (Rx { conn: reader, cipher: None }, Tx { conn: writer, cipher: None }, ty, payload)
+    };
+    let writer = Mutex::new(link_tx);
     if ty != c2h::HELLO {
         bail!("expected HELLO, got {ty:#x}");
     }
@@ -136,7 +212,7 @@ pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams, audi
     let stats = Mutex::new(Stats::default());
     let res = std::thread::scope(|sc| {
         let rd = sc.spawn(|| {
-            let r = reader_loop(&mut *reader, &*stream, &stats, &audio, &writer);
+            let r = reader_loop(&mut link_rx, &*stream, &stats, &audio, &writer);
             alive.store(false, Ordering::SeqCst);
             r
         });
@@ -147,7 +223,7 @@ pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams, audi
         });
         let res = writer_loop(&writer, rx, &sink, &*stream, &stats, &alive, &params, hello.russian);
         alive.store(false, Ordering::SeqCst);
-        writer.lock().unwrap().shutdown_conn();
+        writer.lock().unwrap().conn.shutdown_conn();
         let rres = rd.join().unwrap_or_else(|_| bail!("reader thread panicked"));
         let ares = au.join().unwrap_or_else(|_| bail!("audio thread panicked"));
         res.and(rres).and(ares)
@@ -158,7 +234,7 @@ pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams, audi
 }
 
 /// Sends captured audio as it arrives; the format goes out first and whenever it changes.
-fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Box<dyn Conn>>, alive: &AtomicBool) -> Result<()> {
+fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool) -> Result<()> {
     let mut format = (0u32, 0u8);
     while alive.load(Ordering::SeqCst) {
         let pkt = match rx.recv_timeout(Duration::from_millis(100)) {
@@ -175,7 +251,7 @@ fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Box<dyn Conn>>, alive: &Atomi
 }
 
 fn writer_loop(
-    w: &Mutex<Box<dyn Conn>>,
+    w: &Mutex<Tx>,
     rx: Receiver<Event>,
     sink: &Sink,
     stream: &dyn Stream,
@@ -188,16 +264,25 @@ fn writer_loop(
     let mut waiting_key = true;
     let mut next_ping = 0u64;
     let mut next_report = now_us() + 1_000_000;
+    let mut rate = RateControl::new(p.bitrate_kbps);
 
     while alive.load(Ordering::SeqCst) {
         let now = now_us();
         if now >= next_ping {
             send(
                     w, h2c::PING, &[&now.to_be_bytes()])?;
-            next_ping = now + 500_000;
+            next_ping = now + PING_INTERVAL_US;
         }
         if now >= next_report {
-            let (log, text) = stats.lock().unwrap().report(client_ru);
+            let (log, text, window) = {
+                let mut s = stats.lock().unwrap();
+                s.target_kbps = rate.cur;
+                let (log, text) = s.report(client_ru);
+                (log, text, s.last)
+            };
+            if let Some(kbps) = rate.update(window) {
+                stream.set_bitrate(kbps);
+            }
             eprintln!("{log}");
             send(
                     w, h2c::STATS, &[text.as_bytes()])?;
@@ -255,14 +340,14 @@ fn writer_loop(
 }
 
 fn reader_loop(
-    r: &mut dyn Conn,
+    r: &mut Rx,
     stream: &dyn Stream,
     stats: &Mutex<Stats>,
     audio: &Audio,
-    w: &Mutex<Box<dyn Conn>>,
+    w: &Mutex<Tx>,
 ) -> Result<()> {
     loop {
-        let (ty, p) = read_msg(r)?;
+        let (ty, p) = r.recv()?;
         match ty {
             c2h::FRAME_SHOWN if p.len() >= 4 => {
                 let id = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
@@ -306,5 +391,33 @@ fn reader_loop(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(frames: u32, p95_ms: f64, dropped: u32) -> Window {
+        Window { frames, p95_ms, dropped }
+    }
+
+    #[test]
+    fn rate_control_backs_off_and_recovers() {
+        let mut rc = RateControl::new(20000);
+        assert_eq!(rc.update(w(58, 20.0, 0)), None); // already at max
+        assert_eq!(rc.update(w(58, 150.0, 0)), Some(14000));
+        assert_eq!(rc.update(w(58, 30.0, 2)), Some(9800)); // dropped frames
+        assert_eq!(rc.update(w(3, 500.0, 0)), None); // too few frames to judge
+        assert_eq!(rc.update(w(58, 20.0, 0)), None); // first calm second
+        assert_eq!(rc.update(w(58, 20.0, 0)), Some(11270));
+        for _ in 0..40 {
+            rc.update(w(58, 20.0, 0));
+        }
+        assert_eq!(rc.cur, 20000);
+        for _ in 0..40 {
+            rc.update(w(58, 300.0, 0));
+        }
+        assert_eq!(rc.cur, RateControl::MIN_KBPS);
     }
 }

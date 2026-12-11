@@ -6,19 +6,25 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 
-// Jitter buffer: start (and restart after an underrun) once 30 ms are queued; if clock drift
-// lets more than 90 ms pile up, skip back to 30 ms so latency does not creep.
-static const double kTargetSec = 0.030;
-static const double kMaxSec = 0.090;
+// Jitter buffer: start (and restart after an underrun) once `target` is queued; if clock drift
+// lets more than target + 60 ms pile up, skip back to target so latency does not creep.
+// The target adapts: each underrun adds 10 ms (up to 200 ms, for Wi-Fi), and 10 s without one
+// takes 10 ms back (down to 30 ms, which is plenty over USB).
+static const double kTargetMinSec = 0.030;
+static const double kTargetMaxSec = 0.200;
+static const double kTargetStepSec = 0.010;
+static const double kSlackSec = 0.060;
+static const double kCalmSec = 10.0;
 
 // Lock-free single-producer / single-consumer ring, counted in samples.
 typedef struct {
     int16_t *buf;
     uint64_t cap;
     _Atomic uint64_t w, r;
-    uint64_t target, max;
     uint32_t channels;
-    bool priming; // touched only by the render thread
+    // touched only by the render thread
+    uint64_t target, targetMin, targetMax, step, slack, calmLimit, calm;
+    bool priming;
 } IPDRing;
 
 static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
@@ -33,12 +39,17 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
         if (fill < rb->target) { memset(out, 0, need * sizeof(int16_t)); return noErr; }
         rb->priming = false;
     }
-    if (fill > rb->max) { r = w - rb->target; fill = rb->target; }
+    if (fill > rb->target + rb->slack) { r = w - rb->target; fill = rb->target; }
     uint64_t n = fill < need ? fill : need;
     for (uint64_t i = 0; i < n; i++) out[i] = rb->buf[(r + i) % rb->cap];
     if (n < need) {
         memset(out + n, 0, (need - n) * sizeof(int16_t));
-        rb->priming = true; // underrun: wait for the buffer to refill
+        rb->priming = true; // underrun: wait for the buffer to refill, and keep a bigger cushion
+        if (rb->target + rb->step <= rb->targetMax) rb->target += rb->step;
+        rb->calm = 0;
+    } else if ((rb->calm += n) >= rb->calmLimit) {
+        rb->calm = 0;
+        if (rb->target >= rb->targetMin + rb->step) rb->target -= rb->step;
     }
     atomic_store_explicit(&rb->r, r + n, memory_order_release);
     return noErr;
@@ -80,8 +91,11 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
     rb->channels = channels;
     rb->cap = (uint64_t)rate * channels; // one second
     rb->buf = calloc(rb->cap, sizeof(int16_t));
-    rb->target = (uint64_t)(rate * kTargetSec) * channels;
-    rb->max = (uint64_t)(rate * kMaxSec) * channels;
+    rb->targetMin = rb->target = (uint64_t)(rate * kTargetMinSec) * channels;
+    rb->targetMax = (uint64_t)(rate * kTargetMaxSec) * channels;
+    rb->step = (uint64_t)(rate * kTargetStepSec) * channels;
+    rb->slack = (uint64_t)(rate * kSlackSec) * channels;
+    rb->calmLimit = (uint64_t)(rate * kCalmSec) * channels;
     rb->priming = true;
 
     AudioComponentDescription desc = {
