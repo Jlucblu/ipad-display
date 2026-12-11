@@ -1,6 +1,9 @@
 #import <UIKit/UIKit.h>
 #import "IPDClient.h"
 #import "IPDTouchMouse.h"
+#import "IPDHostPicker.h"
+
+static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the last Wi-Fi computer
 
 @interface IPDVideoView : UIView
 @end
@@ -13,7 +16,9 @@
 
 @implementation IPDViewController {
     IPDClient *_client;
-    UILabel *_status;
+    IPDHostPicker *_picker;
+    NSNetService *_advert; // announces this iPad as _ipad-display._tcp
+    NSString *_lastStatus; // what the client last reported, to tell it apart from our own messages
     UILabel *_stats;
     IPDTouchMouse *_mouse;
     UILabel *_toast;
@@ -31,12 +36,6 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    _status = [UILabel new];
-    _status.textColor = UIColor.lightGrayColor;
-    _status.textAlignment = NSTextAlignmentCenter;
-    _status.font = [UIFont systemFontOfSize:22];
-    [self.view addSubview:_status];
-
     _stats = [UILabel new];
     _stats.textColor = [UIColor colorWithRed:0.4 green:1 blue:0.4 alpha:1];
     _stats.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
@@ -55,6 +54,15 @@
     _mouse = [[IPDTouchMouse alloc] initWithView:self.view client:_client];
     __weak IPDViewController *weakSelf = self;
     _mouse.onThreeFingerTap = ^{ [weakSelf cycleAudioMode]; };
+    _mouse.onThreeFingerHold = ^{ [weakSelf showPicker]; };
+
+    _picker = [[IPDHostPicker alloc] initWithFrame:CGRectMake(0, 0, 560, 440)];
+    _picker.autoConnectName = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
+    _picker.onConnect = ^(NSString *host, uint16_t port, NSString *name) { [weakSelf connectTo:host port:port name:name]; };
+    _picker.onDisconnect = ^{ [weakSelf disconnect]; };
+    [self.view addSubview:_picker];
+    [_picker startBrowsing];
+    [self advertise];
 
     _toast = [UILabel new];
     _toast.textColor = UIColor.whiteColor;
@@ -69,12 +77,69 @@
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:_client selector:@selector(suspend) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [nc addObserver:_client selector:@selector(resume) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [nc addObserver:self selector:@selector(willEnterForeground) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [nc addObserver:self selector:@selector(didEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [_client start];
+}
+
+#pragma mark - picker
+
+- (void)advertise {
+    [_advert stop];
+    _advert = [[NSNetService alloc] initWithDomain:@"local." type:@"_ipad-display._tcp." name:UIDevice.currentDevice.name port:IPD_DEFAULT_PORT];
+    [_advert publish];
+}
+
+- (void)didEnterBackground {
+    [_picker stopBrowsing];
+    [_advert stop];
+}
+
+- (void)willEnterForeground {
+    // back from the lock screen: look for computers again and return to the last one
+    if (!_client.connected) _picker.autoConnectName = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
+    [_picker startBrowsing];
+    [self advertise];
+}
+
+- (void)showPicker {
+    _picker.connected = _client.connected;
+    _picker.hidden = NO;
+    [self.view bringSubviewToFront:_picker];
+}
+
+- (void)connectTo:(NSString *)host port:(uint16_t)port name:(NSString *)name {
+    [NSUserDefaults.standardUserDefaults setObject:name forKey:kLastHostKey];
+    _picker.message = [NSString stringWithFormat:NSLocalizedString(@"Connecting to %@…", nil), name];
+    [_client connectToHost:host port:port];
+}
+
+- (void)disconnect {
+    // stay disconnected: no automatic return to this computer until the user picks one
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kLastHostKey];
+    _picker.autoConnectName = nil;
+    [_client disconnect];
+}
+
+- (void)ipdClientConnectFailed:(NSString *)reason {
+    _picker.message = reason;
+    [self showPicker];
+}
+
+- (void)ipdClientSwitchRequestFrom:(NSString *)host reply:(void (^)(BOOL))reply {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(@"Cable connected to “%@”", nil), host]
+                                                               message:NSLocalizedString(@"Show this computer's screen here?", nil)
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Charge only", nil) style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { reply(NO); }]];
+    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Switch", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { reply(YES); }]];
+    [self presentViewController:a animated:YES completion:nil];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    _status.frame = self.view.bounds;
+    CGSize b = self.view.bounds.size, p = _picker.bounds.size;
+    _picker.center = CGPointMake(b.width / 2, b.height / 2);
+    (void)p;
     [_stats sizeToFit];
     _stats.frame = CGRectMake(0, 0, _stats.frame.size.width + 8, _stats.text.length ? _stats.frame.size.height + 4 : 0);
 }
@@ -119,16 +184,26 @@
     [self presentViewController:a animated:YES completion:nil];
 }
 
-- (void)ipdClientPairingFinished {
+- (void)ipdClientPromptFinished {
     if ([self.presentedViewController isKindOfClass:UIAlertController.class]) [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
 
+// Empty status = connected: hide the picker. Otherwise show it with the status line.
 - (void)ipdClientStatusChanged:(NSString *)status {
-    _status.text = status;
-    _status.hidden = status.length == 0;
+    BOOL ours = _picker.message.length && ![_picker.message isEqualToString:_lastStatus]; // "Connecting…", errors
+    _lastStatus = status;
+    if (status.length == 0) {
+        _picker.hidden = YES;
+        _picker.connected = YES;
+        _picker.message = nil;
+        return;
+    }
+    _picker.connected = NO;
+    if (!ours) _picker.message = status;
+    [self showPicker];
 }
 
 - (void)ipdClientStats:(NSString *)stats {
@@ -136,7 +211,15 @@
     [self.view setNeedsLayout];
 }
 
-- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [_mouse touchesBegan:touches]; }
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    // a tap outside the open picker closes it while a session runs
+    if (!_picker.hidden && _client.connected && ![_picker pointInside:[touches.anyObject locationInView:_picker] withEvent:event]) {
+        _picker.hidden = YES;
+        return;
+    }
+    if (!_picker.hidden) return;
+    [_mouse touchesBegan:touches];
+}
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [_mouse touchesMoved:touches]; }
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [_mouse touchesEnded:touches]; }
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event { [_mouse touchesCancelled:touches]; }

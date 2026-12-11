@@ -227,6 +227,10 @@ impl Security {
         Ok(Security { pk: public_key(&sk), sk, name, trusted: Mutex::new(trusted), auto_pair })
     }
 
+    pub fn public_key(&self) -> [u8; 32] {
+        self.pk
+    }
+
     fn trusted_name(&self, pk: &[u8; 32]) -> Option<String> {
         self.trusted.lock().unwrap().iter().find(|(k, _)| k == pk).map(|(_, n)| n.clone())
     }
@@ -241,7 +245,7 @@ impl Security {
     }
 
     /// Runs the handshake after the client's SEC_HELLO; returns the ciphers and the device name.
-    pub fn handshake(&self, rx: &mut Box<dyn Conn>, tx: &mut Box<dyn Conn>, hello: &[u8]) -> Result<(Cipher, Cipher, String)> {
+    pub fn handshake(&self, rx: &mut Box<dyn Conn>, tx: &mut Box<dyn Conn>, hello: &[u8]) -> Result<(Cipher, Cipher, String, [u8; 32])> {
         if hello.len() < 65 || hello[0] != VERSION {
             bail!("unsupported secure handshake");
         }
@@ -299,7 +303,7 @@ impl Security {
             self.trust(c_static, &peer_name)?;
             eprintln!("paired with '{peer_name}'");
         }
-        Ok((tx_c, rx_c, peer_name))
+        Ok((tx_c, rx_c, peer_name, c_static))
     }
 
     fn ask(&self, peer: &str, code: u64) -> bool {

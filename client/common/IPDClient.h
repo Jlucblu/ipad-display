@@ -18,8 +18,13 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 // A computer the device has not paired with wants to connect over the network. Show the code and
 // call reply once; without this method such connections are refused.
 - (void)ipdClientPairingRequestFrom:(NSString *)host code:(NSString *)code reply:(void (^)(BOOL accept))reply;
-// The pairing request is over (answered, timed out or the connection dropped): dismiss any prompt.
-- (void)ipdClientPairingFinished;
+// Another computer was connected by cable while a session runs: switch to it or keep charging only.
+// No answer within 30 s keeps the current session; without this method the cable is ignored.
+- (void)ipdClientSwitchRequestFrom:(NSString *)host reply:(void (^)(BOOL switchNow))reply;
+// A pairing or switch prompt is over (answered, timed out or the connection dropped): dismiss it.
+- (void)ipdClientPromptFinished;
+// An outgoing connection failed or the computer refused it.
+- (void)ipdClientConnectFailed:(NSString *)reason;
 @end
 
 @interface IPDClient : NSObject
@@ -38,6 +43,11 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 // iOS breaks sockets in the background anyway, and the host reconnects on its own.
 - (void)suspend;
 - (void)resume;
+// Connect to a computer over Wi-Fi (from the picker); ends the current session once paired.
+- (void)connectToHost:(NSString *)host port:(uint16_t)port;
+// End the current session.
+- (void)disconnect;
+@property (nonatomic, readonly) BOOL connected;
 // Mouse events; x, y are screen fractions 0..1. Safe to call from any thread.
 - (void)sendPointer:(IPDPointerAction)action button:(IPDMouseButton)button x:(float)x y:(float)y;
 // Content offset in screen fractions; dy > 0 moves content down.

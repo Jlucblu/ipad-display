@@ -95,7 +95,7 @@ pub trait Stream: Send + Sync {
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{create_display, now_us, run_main_loop, start_audio};
+pub use macos::{advertise, create_display, now_us, run_main_loop, start_audio};
 
 #[cfg(not(target_os = "macos"))]
 mod unsupported;

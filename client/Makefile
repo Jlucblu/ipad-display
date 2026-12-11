@@ -20,9 +20,9 @@ $(ICON_STAMP): ios/icon/make_icon.swift
 	xcrun swift ios/icon/make_icon.swift $(APP)
 	@touch $@
 
-$(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h $(DEPS)
+$(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h ios/IPDHostPicker.m ios/IPDHostPicker.h $(DEPS)
 	@mkdir -p $(APP)
-	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m $(MONO)/monocypher.c -o $@ \
+	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m ios/IPDHostPicker.m common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m $(MONO)/monocypher.c -o $@ \
 		-framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework CoreGraphics -framework AudioToolbox
 
 $(APP)/Info.plist: ios/Info.plist

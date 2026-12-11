@@ -1,11 +1,12 @@
 mod conn;
+mod hub;
 mod platform;
 mod protocol;
 mod secure;
 mod session;
 mod usbmux;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::Parser;
 use conn::Conn;
 use std::time::Duration;
@@ -13,9 +14,12 @@ use std::time::Duration;
 #[derive(Parser, Debug, Clone)]
 #[command(about = "ipad-display host: a virtual monitor streamed to an iPad")]
 struct Args {
-    /// Where to connect: usb | tcp:HOST:PORT
-    #[arg(long, default_value = "usb")]
+    /// auto (USB when the cable is in, plus Wi-Fi connections from the iPad) | usb | tcp:HOST:PORT
+    #[arg(long, default_value = "auto")]
     target: String,
+    /// Port this computer listens on for iPads connecting over Wi-Fi (auto mode)
+    #[arg(long, default_value_t = 47801)]
+    listen: u16,
     /// Device UDID (if several are connected)
     #[arg(long)]
     udid: Option<String>,
@@ -78,13 +82,14 @@ fn main() -> Result<()> {
 }
 
 fn run(args: Args) -> Result<()> {
-    let display = platform::create_display(&platform::DisplayOptions {
+    // The virtual display exists only while a client is connected and accepted.
+    let display_opts = platform::DisplayOptions {
         width: args.display.0,
         height: args.display.1,
         hidpi: !args.no_hidpi,
         refresh: args.fps,
-    })?;
-    eprintln!("virtual display: {}", display.describe());
+    };
+    let make_display = || platform::create_display(&display_opts);
 
     let scale = if args.no_hidpi { 1 } else { 2 };
     let (pw, ph) = (args.display.0 * scale, args.display.1 * scale);
@@ -104,26 +109,112 @@ fn run(args: Args) -> Result<()> {
 
     let audio_mode = std::sync::atomic::AtomicU8::new(args.audio as u8);
     let sec = secure::Security::load(args.name.clone(), args.pair)?;
-    let require_secure = args.target != "usb";
-    let mut last_err = String::new();
-    loop {
-        match connect(&args) {
-            Ok(c) => {
-                last_err.clear();
-                eprintln!("client connected");
-                if let Err(e) = session::run(c, display.as_ref(), &params, &audio_mode, &sec, require_secure) {
-                    eprintln!("session ended: {e:#}");
+    let hub = hub::Hub::new();
+    let run_session = |c: Box<dyn Conn>, link: hub::Link| {
+        let secure = link == hub::Link::Net;
+        session::run(c, &make_display, &params, &audio_mode, &sec, secure, link, &hub)
+    };
+
+    if let Some(addr) = args.target.strip_prefix("tcp:") {
+        // dial a known iPad over the network
+        let mut last_err = String::new();
+        loop {
+            match std::net::TcpStream::connect(addr) {
+                Ok(c) => {
+                    last_err.clear();
+                    eprintln!("client connected");
+                    if let Err(e) = run_session(Box::new(c), hub::Link::Net) {
+                        eprintln!("session ended: {e:#}");
+                    }
                 }
+                Err(e) => log_once(&mut last_err, format!("waiting for client: {e:#}")),
             }
-            Err(e) => {
-                let msg = format!("{e:#}");
-                if msg != last_err {
-                    eprintln!("waiting for client: {msg}");
-                    last_err = msg;
-                }
-            }
+            hub.expire_display();
+            std::thread::sleep(Duration::from_secs(1));
         }
+    }
+    if args.target != "auto" && args.target != "usb" {
+        bail!("unknown --target: {}", args.target);
+    }
+    std::thread::scope(|sc| {
+        if args.target == "auto" {
+            let listener = std::net::TcpListener::bind(("0.0.0.0", args.listen))
+                .with_context(|| format!("cannot listen on port {}", args.listen))?;
+            advertise(&sec, args.listen);
+            eprintln!("listening for iPads over Wi-Fi on port {} as '{}'", args.listen, sec.name);
+            let run_session = &run_session;
+            sc.spawn(move || {
+                for c in listener.incoming().flatten() {
+                    let peer = c.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+                    sc.spawn(move || {
+                        eprintln!("iPad connecting over Wi-Fi from {peer}");
+                        if let Err(e) = run_session(Box::new(c), hub::Link::Net) {
+                            eprintln!("Wi-Fi session ended: {e:#}");
+                        }
+                    });
+                }
+            });
+            usb_watch(&args, &hub, &run_session)
+        } else {
+            usb_watch(&args, &hub, &run_session)
+        }
+    })
+}
+
+/// Prints a status line only when it changes (the loops retry every second).
+fn log_once(last: &mut String, msg: String) {
+    if *last != msg {
+        eprintln!("{msg}");
+        *last = msg;
+    }
+}
+
+/// Connects to the iPad whenever it is on the cable. A device that answered "charge only" is left
+/// alone until it is unplugged (usbmuxd gives a re-plugged device a new id).
+fn usb_watch(args: &Args, hub: &hub::Hub, run_session: &dyn Fn(Box<dyn Conn>, hub::Link) -> Result<()>) -> ! {
+    let mut declined: std::collections::HashSet<u64> = Default::default();
+    let mut last = String::new();
+    loop {
+        match usbmux::list_devices() {
+            Ok(devs) => {
+                let usb: Vec<_> = devs
+                    .into_iter()
+                    .filter(|d| d.connection_type == "USB")
+                    .filter(|d| args.udid.as_deref().map_or(true, |u| d.serial.eq_ignore_ascii_case(u)))
+                    .collect();
+                declined.retain(|id| usb.iter().any(|d| d.id == *id));
+                if let Some(d) = usb.iter().find(|d| !declined.contains(&d.id)) {
+                    match usbmux::connect_id(d.id, args.port) {
+                        Ok(c) => {
+                            last.clear();
+                            eprintln!("iPad connected over USB");
+                            match run_session(c, hub::Link::Usb) {
+                                Err(e) if e.downcast_ref::<session::Declined>().is_some() => {
+                                    eprintln!("the iPad chose charge only — leaving it alone until the cable is plugged in again");
+                                    declined.insert(d.id);
+                                }
+                                Err(e) => eprintln!("USB session ended: {e:#}"),
+                                Ok(()) => {}
+                            }
+                        }
+                        Err(e) => log_once(&mut last, format!("USB: {e:#}")),
+                    }
+                } else if usb.is_empty() {
+                    log_once(&mut last, "USB: no iPad on the cable".into());
+                }
+            }
+            Err(e) => log_once(&mut last, format!("USB: {e:#}")),
+        }
+        hub.expire_display();
         std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Announces this computer on the local network (_ipd-host._tcp) so iPads can list it.
+fn advertise(sec: &secure::Security, port: u16) {
+    let id: String = sec.public_key()[..8].iter().map(|b| format!("{b:02x}")).collect();
+    if let Err(e) = platform::advertise(&sec.name, "_ipd-host._tcp", port, &[("id", &id), ("v", "2")]) {
+        eprintln!("Bonjour unavailable: {e:#}");
     }
 }
 
@@ -169,15 +260,5 @@ mod tests {
         assert_eq!(fit_level42(2048, 1536, 60), (1664, 1248));
         assert_eq!(fit_level42(1024, 768, 60), (1024, 768));
         assert!(!fits_level42(2048, 1536, 30)); // the frame alone exceeds 8704 macroblocks
-    }
-}
-
-fn connect(args: &Args) -> Result<Box<dyn Conn>> {
-    if args.target == "usb" {
-        usbmux::connect_device(args.udid.as_deref(), args.port)
-    } else if let Some(addr) = args.target.strip_prefix("tcp:") {
-        Ok(Box::new(std::net::TcpStream::connect(addr)?))
-    } else {
-        bail!("unknown --target: {}", args.target)
     }
 }

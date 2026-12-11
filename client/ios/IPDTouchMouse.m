@@ -14,6 +14,7 @@ static const CGFloat kSlop = 10;              // pt: moving further means it is 
 static const NSTimeInterval kLongPress = 0.45;
 static const NSTimeInterval kTwoTapMax = 0.3;
 static const NSTimeInterval kThreeTapMax = 0.5;
+static const NSTimeInterval kThreeHold = 0.8;
 static const CGFloat kInertiaMin = 120;       // pt/s: slower means no inertia
 static const CGFloat kInertiaStop = 15;
 
@@ -124,10 +125,18 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
 }
 
 - (void)enterThree {
-    [_longTimer invalidate]; _longTimer = nil;
+    [_longTimer invalidate];
     _state = TMThree;
     _threeStart = CACurrentMediaTime();
     _threeStartC = [self centroid];
+    _longTimer = [NSTimer scheduledTimerWithTimeInterval:kThreeHold target:self selector:@selector(threeHold) userInfo:nil repeats:NO];
+}
+
+- (void)threeHold {
+    _longTimer = nil;
+    if (_state != TMThree) return;
+    _state = TMDone;
+    if (self.onThreeFingerHold) self.onThreeFingerHold();
 }
 
 - (void)longPress {
@@ -172,7 +181,7 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
         break;
     }
     case TMThree:
-        if (dist([self centroid], _threeStartC) > kSlop * 2) _state = TMDone; // a swipe, not a tap
+        if (dist([self centroid], _threeStartC) > kSlop * 2) { _state = TMDone; [_longTimer invalidate]; _longTimer = nil; } // a swipe
         break;
     default:
         break;
@@ -211,6 +220,7 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
         break;
     case TMThree:
         if (_touches.count) break; // wait until all three lift
+        [_longTimer invalidate]; _longTimer = nil;
         if (!cancelled && CACurrentMediaTime() - _threeStart < kThreeTapMax && self.onThreeFingerTap) self.onThreeFingerTap();
         _state = TMIdle;
         break;

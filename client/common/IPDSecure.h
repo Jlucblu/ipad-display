@@ -25,4 +25,6 @@ void ipd_wipe(void *p, size_t n);
 - (void)copySecretKey:(uint8_t[32])sk publicKey:(uint8_t[32])pk;
 - (NSString *)trustedNameForKey:(const uint8_t[32])pk;
 - (void)trustKey:(const uint8_t[32])pk name:(NSString *)name;
+// Whether any trusted key starts with these hex digits (the id computers announce over Bonjour).
+- (BOOL)isTrustedKeyPrefix:(NSString *)hexPrefix;
 @end

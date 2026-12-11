@@ -6,3 +6,15 @@
 "“%@” wants to connect.\n\nCode: %@\nMake sure the computer shows the same code." = "«%@» хочет подключиться.\n\nКод: %@\nУбедитесь, что на компьютере показан тот же код.";
 "Allow" = "Разрешить";
 "Cancel" = "Отмена";
+"Connect a cable for the lowest latency." = "Подключите кабель — так задержка минимальна.";
+"Disconnect" = "Отключиться";
+"Searching for computers…" = "Поиск компьютеров…";
+"Paired" = "Сопряжён";
+"New" = "Новый";
+"Connecting to %@…" = "Подключение к %@…";
+"Could not reach %@." = "Не удалось связаться с %@.";
+"The computer is busy with another device." = "Компьютер занят другим устройством.";
+"Cable connected to “%@”" = "Кабель подключён к «%@»";
+"Show this computer's screen here?" = "Показывать экран этого компьютера?";
+"Charge only" = "Только зарядка";
+"Switch" = "Переключить";

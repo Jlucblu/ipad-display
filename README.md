@@ -47,13 +47,15 @@ Grant Screen Recording, System Audio Recording and Accessibility to the terminal
 
 **Sound** plays on the iPad (the Mac is muted while it is connected); `--audio computer` keeps it on the Mac.
 
-**Wi-Fi:** `ipd-host --target tcp:<iPad IP>:47800`. The first time, both sides show a six-digit code: if it
+**Wi-Fi:** the host listens on port 47801 and announces itself over Bonjour; pick the computer in the menu on
+the iPad (it opens on its own when not connected, or with a three-finger hold). The cable always wins when
+plugged in. The first time, both sides show a six-digit code: if it
 matches, tap **Allow** on the iPad and answer `y` in the terminal (or start the host with `--pair`).
 After that the pair reconnects without asking. Network traffic is encrypted (X25519 + XChaCha20-Poly1305,
 [Monocypher](https://monocypher.org)); USB stays in the clear.
 
 **Gestures:** tap — click (double tap — double click) · drag — drag · long press or two-finger tap — right click ·
-two-finger pan — scroll · three-finger tap — switch sound between iPad and computer.
+two-finger pan — scroll · three-finger tap — switch sound between iPad and computer · three-finger hold — computer menu.
 
 **Limitations:** the A6X decoder handles H.264 up to level 4.2, so the default stream is 1664×1248
 (native 2048×1536 goes black). `CGVirtualDisplay` is a private macOS API. System audio capture needs macOS 14.2+.

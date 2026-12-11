@@ -1,0 +1,12 @@
+// Panel listing computers found over Bonjour (_ipd-host._tcp): pick one to connect over Wi-Fi.
+#import <UIKit/UIKit.h>
+
+@interface IPDHostPicker : UIView
+@property (nonatomic, copy) void (^onConnect)(NSString *host, uint16_t port, NSString *name);
+@property (nonatomic, copy) void (^onDisconnect)(void);
+@property (nonatomic) BOOL connected;           // adds a "Disconnect" row
+@property (nonatomic, copy) NSString *message;  // status line under the title
+@property (nonatomic, copy) NSString *autoConnectName; // connect to this computer as soon as it appears
+- (void)startBrowsing;
+- (void)stopBrowsing;
+@end

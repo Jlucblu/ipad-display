@@ -7,3 +7,15 @@
 "“%@” wants to connect.\n\nCode: %@\nMake sure the computer shows the same code." = "“%@” wants to connect.\n\nCode: %@\nMake sure the computer shows the same code.";
 "Allow" = "Allow";
 "Cancel" = "Cancel";
+"Connect a cable for the lowest latency." = "Connect a cable for the lowest latency.";
+"Disconnect" = "Disconnect";
+"Searching for computers…" = "Searching for computers…";
+"Paired" = "Paired";
+"New" = "New";
+"Connecting to %@…" = "Connecting to %@…";
+"Could not reach %@." = "Could not reach %@.";
+"The computer is busy with another device." = "The computer is busy with another device.";
+"Cable connected to “%@”" = "Cable connected to “%@”";
+"Show this computer's screen here?" = "Show this computer's screen here?";
+"Charge only" = "Charge only";
+"Switch" = "Switch";

@@ -6,6 +6,7 @@
 #import <CoreVideo/CoreVideo.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreAudio/CoreAudio.h>
+#include <dns_sd.h>
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -146,7 +147,14 @@ uint32_t ipd_mac_display_create(uint32_t w, uint32_t h, int hidpi, uint32_t refr
             ok = selectMode(did, w, h, hidpi, i == 29 ? log : nil);
             if (!ok) usleep(100 * 1000);
         }
-        gWatchDid = did; gWantW = w; gWantH = h; gWantHiDPI = hidpi != 0;
+        gWantW = w; gWantH = h; gWantHiDPI = hidpi != 0;
+        // The mode switch also lands asynchronously (the display may briefly report 1x1):
+        // do not hand the display to capture until the wanted mode is really in effect.
+        for (int i = 0; ok && i < 20 && !modeIsWanted(did); i++) {
+            if (i == 10) selectMode(did, w, h, hidpi, nil); // nudge once more halfway
+            usleep(100 * 1000);
+        }
+        gWatchDid = did;
         CGDisplayRegisterReconfigurationCallback(reconfigured, NULL);
         // fallback in case a revert arrives without a notification
         dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -163,6 +171,18 @@ uint32_t ipd_mac_display_create(uint32_t w, uint32_t h, int hidpi, uint32_t refr
         snprintf(info, infoLen, "%s", log.UTF8String);
         return did;
     }
+}
+
+// Removes the virtual display: windows on it move back to the other screens.
+void ipd_mac_display_destroy(void) {
+    dispatch_block_t work = ^{
+        CGDisplayRemoveReconfigurationCallback(reconfigured, NULL);
+        if (gModeTimer) { dispatch_source_cancel(gModeTimer); gModeTimer = nil; }
+        gWatchDid = 0;
+        gVirtualDisplay = nil;
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_sync(dispatch_get_main_queue(), work);
 }
 
 // ---------- capture + encoding ----------
@@ -649,4 +669,17 @@ void ipd_mac_audio_stop(void *h) {
     IPDAudio *a = (__bridge_transfer IPDAudio *)h;
     atomic_store(&a->_stopped, true);
     ipd_audio_teardown(a); // destroying the tap also unmutes the computer
+}
+
+// ---------- Bonjour: announce the service through the system responder ----------
+// Only the service record is published; the host name stays the one macOS already announces
+// (a second responder announcing the same name makes macOS rename the computer).
+static DNSServiceRef gBonjour;
+
+int ipd_mac_bonjour_register(const char *name, const char *type, uint16_t port, const uint8_t *txt, uint16_t txtLen) {
+    if (gBonjour) { DNSServiceRefDeallocate(gBonjour); gBonjour = NULL; }
+    DNSServiceErrorType e = DNSServiceRegister(&gBonjour, 0, kDNSServiceInterfaceIndexAny, name, type, NULL, NULL,
+                                               htons(port), txtLen, txt, NULL, NULL);
+    if (e != kDNSServiceErr_NoError) { gBonjour = NULL; return (int)e; }
+    return 0;
 }

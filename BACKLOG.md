@@ -2,6 +2,18 @@
 
 ## Done
 
+### 2026-12-12
+- **Automatic USB / Wi-Fi** (host `--target auto`, the default): USB whenever the cable is in; the iPad can
+  connect over Wi-Fi from its menu. Plugging the cable into the same computer switches over silently;
+  a device reconnecting replaces its own previous session.
+- **Host picker on the iPad:** computers found over Bonjour (`_ipd-host._tcp`), marked paired / new;
+  automatic return to the last computer; three-finger hold opens it during a session, with "Disconnect".
+- **Virtual display only while needed:** created once a client is accepted, kept 10 s after it leaves
+  (quick reconnects), then removed. The host waits until macOS has really applied the HiDPI mode.
+- **Connection type** (USB / Wi-Fi) at the start of the stats line.
+- Fixed: announcing the host's own name over mDNS made macOS rename the computer (`…-2`); the host now
+  registers only the service through the system responder.
+
 ### 2026-12-11
 - **Wi-Fi tuning.** Adaptive bitrate (back off 30% on dropped frames or p95 > 80 ms, creep back +15% after
   2 calm seconds, floor 2 Mbit/s); pings every 100 ms so the iPad radio does not doze; the audio jitter
@@ -28,12 +40,10 @@
 
 ## Next (agreed order)
 
-1. **Discovery and host picker.** Bonjour on both sides; a menu on the iPad listing paired and new
-   computers. Automatic mode on the host: USB whenever the cable is in (switch over within about a
-   second, the iPad prefers the USB connection), Wi-Fi otherwise. The iPad sends its pairing key over USB
-   too, so the host knows it is the same device.
-2. **Host-initiated connection and switching.** A computer can "knock"; the iPad asks before switching
-   from another computer. The virtual display exists only while a session is active.
+1. **"Switch / Charge only"** prompt when another computer is plugged in during a session — written,
+   not yet tested (needs a second computer with the host).
+2. **Host-initiated connection and switching.** A computer can "knock" over Wi-Fi; the iPad asks before
+   switching from another computer.
 3. **Low-latency Wi-Fi transport.** UDP with FEC and NACK, late frames dropped instead of retransmitted,
    intra-refresh instead of large keyframes. TCP turns a 1–2 s Wi-Fi blip into a multi-second stall.
 4. **On-screen keyboard** on the iPad that types into the computer.
@@ -42,6 +52,8 @@
 6. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
 
 ## Known issues
+- Over Wi-Fi the iPad's first connection after a pause can take a few seconds (display creation + capture start).
+- The Linux/Windows Bonjour path (mdns-sd) is written but not compiled yet.
 - Wi-Fi: occasional 1–2 s stalls when the iPad radio drops out (seen with RTT jumping to 100+ ms).
 - Sharp full-screen changes can spike latency to 50–60 ms even over USB (large frames).
 - `CGVirtualDisplay` is a private macOS API and may break in future macOS versions.

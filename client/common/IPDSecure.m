@@ -83,6 +83,15 @@ static NSString *hexString(const uint8_t *b, size_t n) {
     return name;
 }
 
+- (BOOL)isTrustedKeyPrefix:(NSString *)hexPrefix {
+    if (hexPrefix.length < 8) return NO;
+    [_lock lock];
+    NSDictionary *d = [NSUserDefaults.standardUserDefaults dictionaryForKey:kTrustedKey];
+    [_lock unlock];
+    for (NSString *k in d) if ([k hasPrefix:hexPrefix.lowercaseString]) return YES;
+    return NO;
+}
+
 - (void)trustKey:(const uint8_t[32])pk name:(NSString *)name {
     [_lock lock];
     NSMutableDictionary *d = [[NSUserDefaults.standardUserDefaults dictionaryForKey:kTrustedKey] mutableCopy] ?: [NSMutableDictionary dictionary];

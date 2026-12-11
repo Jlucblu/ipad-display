@@ -74,17 +74,11 @@ pub fn list_devices() -> Result<Vec<Device>> {
     Ok(out)
 }
 
-pub fn connect_device(udid: Option<&str>, port: u16) -> Result<Box<dyn Conn>> {
-    let devices = list_devices()?;
-    let dev = devices
-        .iter()
-        .filter(|d| udid.map_or(true, |u| d.serial.eq_ignore_ascii_case(u)))
-        .min_by_key(|d| d.connection_type != "USB")
-        .ok_or_else(|| anyhow!("no device found over USB"))?;
-
+/// Opens a tunnel to `port` on the device with usbmuxd id `id`.
+pub fn connect_id(id: u64, port: u16) -> Result<Box<dyn Conn>> {
     let mut c = open_mux()?;
     let mut req = request("Connect");
-    req.insert("DeviceID".into(), Value::Integer(dev.id.into()));
+    req.insert("DeviceID".into(), Value::Integer(id.into()));
     // usbmuxd expects the port in network byte order, stored as an integer
     req.insert("PortNumber".into(), Value::Integer((port.swap_bytes() as u64).into()));
     send(&mut *c, 2, req)?;

@@ -12,6 +12,8 @@ extern "C" {
     fn ipd_mac_now_us() -> u64;
     fn ipd_mac_run_main_loop();
     fn ipd_mac_display_create(w: u32, h: u32, hidpi: i32, refresh: u32, info: *mut c_char, info_len: usize) -> u32;
+    fn ipd_mac_display_destroy();
+    fn ipd_mac_bonjour_register(name: *const c_char, ty: *const c_char, port: u16, txt: *const u8, txt_len: u16) -> i32;
     fn ipd_mac_stream_start(
         display: u32, w: u32, h: u32, fps: u32, kbps: u32,
         cfg_cb: ConfigCb, frame_cb: FrameCb, ctx: *mut c_void,
@@ -55,6 +57,12 @@ pub fn create_display(o: &DisplayOptions) -> Result<Box<dyn Display>> {
         bail!("failed to create the virtual display: {}", cstr(&info));
     }
     Ok(Box::new(MacDisplay { id, info: cstr(&info) }))
+}
+
+impl Drop for MacDisplay {
+    fn drop(&mut self) {
+        unsafe { ipd_mac_display_destroy() }
+    }
 }
 
 impl Display for MacDisplay {
@@ -178,4 +186,24 @@ extern "C" fn on_audio(ctx: *mut c_void, pcm: *const i16, frames: usize, rate: u
         bytes.extend_from_slice(&s.to_le_bytes());
     }
     let _ = tx.try_send(AudioPacket { pcm: bytes, rate, channels: channels as u8 });
+}
+
+// ---------- Bonjour ----------
+
+/// Announces a service through the system's mDNSResponder; lives until the process exits.
+pub fn advertise(name: &str, service_type: &str, port: u16, txt: &[(&str, &str)]) -> Result<()> {
+    // TXT record: length-prefixed "key=value" strings
+    let mut rec = Vec::new();
+    for (k, v) in txt {
+        let item = format!("{k}={v}");
+        rec.push(item.len().min(255) as u8);
+        rec.extend_from_slice(&item.as_bytes()[..item.len().min(255)]);
+    }
+    let name = std::ffi::CString::new(name)?;
+    let ty = std::ffi::CString::new(service_type)?;
+    let e = unsafe { ipd_mac_bonjour_register(name.as_ptr(), ty.as_ptr(), port, rec.as_ptr(), rec.len() as u16) };
+    if e != 0 {
+        bail!("DNSServiceRegister failed ({e})");
+    }
+    Ok(())
 }

@@ -3,7 +3,20 @@ use crate::platform::{
     now_us, start_audio, AudioCapture, AudioPacket, Display, Event, MouseButton, PointerAction, Sink, Stream, StreamParams,
 };
 use crate::protocol::{c2h, h2c, read_msg, AudioMode, Hello, VERSION};
+use crate::hub::{Hub, Link};
 use crate::secure::{Rx, Security, Tx};
+
+/// The iPad answered "charge only" to this computer's USB connection.
+#[derive(Debug)]
+pub struct Declined;
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the iPad chose charge only")
+    }
+}
+
+impl std::error::Error for Declined {}
 use anyhow::{bail, Result};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -68,6 +81,8 @@ struct Stats {
     dropped: u32,
     /// current encoder target, kbit/s
     target_kbps: u32,
+    /// "USB" or "Wi-Fi", shown first in the overlay
+    link: &'static str,
     /// the window that the last report() summarized, for the bitrate controller
     last: Window,
 }
@@ -96,11 +111,12 @@ impl Stats {
             self.dropped,
         );
         let tgt = self.target_kbps as f64 / 1000.0;
+        let link = self.link;
         let ru = format!(
-            "{fps} fps  {mbps:.1}/{tgt:.0} Мбит/с  задержка {lat:.1} мс (p95 {p95:.1})  захват+кодер {enc:.1} мс  rtt {rtt:.1} мс  пропущено {dropped}"
+            "{link} · {fps} fps  {mbps:.1}/{tgt:.0} Мбит/с  задержка {lat:.1} мс (p95 {p95:.1})  захват+кодер {enc:.1} мс  rtt {rtt:.1} мс  пропущено {dropped}"
         );
         let en = format!(
-            "{fps} fps  {mbps:.1}/{tgt:.0} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
+            "{link} · {fps} fps  {mbps:.1}/{tgt:.0} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
         );
         self.last = Window { frames: self.frames, p95_ms: p95, dropped: self.dropped };
         let s = (en.clone(), if client_ru { ru } else { en });
@@ -150,21 +166,40 @@ fn send(w: &Mutex<Tx>, ty: u8, parts: &[&[u8]]) -> std::io::Result<()> {
 
 pub fn run(
     conn: Box<dyn Conn>,
-    display: &dyn Display,
+    make_display: &dyn Fn() -> Result<Box<dyn Display>>,
     base: &StreamParams,
     audio_mode: &AtomicU8,
     sec: &Security,
     require_secure: bool,
+    link: Link,
+    hub: &Hub,
 ) -> Result<()> {
     conn.tune();
     conn.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
     let mut reader = conn.try_clone_conn()?;
+    let cancel = conn.try_clone_conn()?;
     let mut writer = conn;
 
-    // Over the network the client opens with the secure handshake; over USB it may start with HELLO.
-    let (ty, payload) = read_msg(&mut *reader)?;
+    // Over the network the client opens with the secure handshake; over USB it introduces itself
+    // (IDENTITY) and then decides whether to take this computer or stay with the current one.
+    let (mut ty, mut payload) = read_msg(&mut *reader)?;
+    let mut peer: Option<[u8; 32]> = None;
+    if ty == c2h::IDENTITY && link == Link::Usb {
+        peer = payload.get(..32).and_then(|k| k.try_into().ok());
+        let name = String::from_utf8_lossy(payload.get(32..).unwrap_or_default()).into_owned();
+        crate::protocol::write_msg(&mut *writer, h2c::IDENTITY, &[&sec.public_key(), sec.name.as_bytes()])?;
+        // the iPad may ask its user first
+        reader.set_read_timeout_conn(Some(Duration::from_secs(60)))?;
+        (ty, payload) = read_msg(&mut *reader)?;
+        reader.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
+        if ty == c2h::BUSY {
+            return Err(Declined.into());
+        }
+        eprintln!("USB device '{name}'");
+    }
     let (mut link_rx, link_tx, ty, payload) = if ty == c2h::SEC_HELLO {
-        let (txc, rxc, name) = sec.handshake(&mut reader, &mut writer, &payload)?;
+        let (txc, rxc, name, key) = sec.handshake(&mut reader, &mut writer, &payload)?;
+        peer = Some(key);
         reader.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
         eprintln!("link: encrypted, device '{name}'");
         let mut rx = Rx { conn: reader, cipher: Some(rxc) };
@@ -196,6 +231,15 @@ pub fn run(
     }
     let params = StreamParams { fps: base.fps.min(hello.max_fps.max(1) as u32), ..*base };
 
+    // one session at a time: USB takes over from Wi-Fi, otherwise the newcomer is told we are busy
+    let _holding = match hub.claim(link, peer, cancel) {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = writer.lock().unwrap().send(h2c::BUSY, &[b"busy"]);
+            return Err(e);
+        }
+    };
+    let display = hub.take_display(make_display)?;
     let (tx, rx) = sync_channel(QUEUE_DEPTH);
     let sink = Arc::new(Sink::new(tx));
     let stream: Box<dyn Stream> = display.start_stream(&params, sink.clone())?;
@@ -209,7 +253,7 @@ pub fn run(
     }
 
     let alive = AtomicBool::new(true);
-    let stats = Mutex::new(Stats::default());
+    let stats = Mutex::new(Stats { link: if link == Link::Usb { "USB" } else { "Wi-Fi" }, ..Default::default() });
     let res = std::thread::scope(|sc| {
         let rd = sc.spawn(|| {
             let r = reader_loop(&mut link_rx, &*stream, &stats, &audio, &writer);
@@ -230,6 +274,7 @@ pub fn run(
     });
     *audio.capture.lock().unwrap() = None; // stop audio first: it unmutes the computer
     drop(stream); // stops capture and the encoder
+    hub.return_display(display); // kept briefly so a reconnect is quick
     res
 }
 
