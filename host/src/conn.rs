@@ -1,0 +1,39 @@
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::time::Duration;
+
+/// Двунаправленное соединение с клиентом (TCP или сокет usbmuxd).
+pub trait Conn: Read + Write + Send {
+    fn try_clone_conn(&self) -> io::Result<Box<dyn Conn>>;
+    fn shutdown_conn(&self);
+    fn set_read_timeout_conn(&self, d: Option<Duration>) -> io::Result<()>;
+    fn tune(&self) {}
+}
+
+impl Conn for TcpStream {
+    fn try_clone_conn(&self) -> io::Result<Box<dyn Conn>> {
+        Ok(Box::new(self.try_clone()?))
+    }
+    fn shutdown_conn(&self) {
+        let _ = self.shutdown(Shutdown::Both);
+    }
+    fn set_read_timeout_conn(&self, d: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(d)
+    }
+    fn tune(&self) {
+        let _ = self.set_nodelay(true);
+    }
+}
+
+#[cfg(unix)]
+impl Conn for std::os::unix::net::UnixStream {
+    fn try_clone_conn(&self) -> io::Result<Box<dyn Conn>> {
+        Ok(Box::new(self.try_clone()?))
+    }
+    fn shutdown_conn(&self) {
+        let _ = self.shutdown(Shutdown::Both);
+    }
+    fn set_read_timeout_conn(&self, d: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(d)
+    }
+}

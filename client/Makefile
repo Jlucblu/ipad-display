@@ -1,0 +1,46 @@
+CC      := xcrun clang
+SDK_IOS ?= $(abspath ../toolchain/iPhoneOS14.5.sdk)
+BUILD   := build
+CFLAGS  := -fobjc-arc -O2 -g -Wall -Wno-unused-parameter -Icommon -Werror=unguarded-availability
+DEPS    := common/IPDClient.m common/IPDClient.h
+APP     := $(BUILD)/ios/Payload/IPadDisplay.app
+
+all: ios viewer
+
+# --- iPad (armv7s, iOS 10) ---
+ios: $(BUILD)/IPadDisplay.ipa
+
+ICON_STAMP := $(BUILD)/ios/.icons
+
+# иконки рисуются скриптом (вектор → PNG каждого размера)
+$(ICON_STAMP): ios/icon/make_icon.swift
+	@mkdir -p $(APP)
+	xcrun swift ios/icon/make_icon.swift $(APP)
+	@touch $@
+
+$(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h $(DEPS)
+	@mkdir -p $(APP)
+	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m common/IPDClient.m -o $@ \
+		-framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework CoreGraphics
+
+$(APP)/Info.plist: ios/Info.plist
+	@mkdir -p $(APP)
+	plutil -convert binary1 -o $@ $<
+
+$(BUILD)/IPadDisplay.ipa: $(APP)/IPadDisplay $(APP)/Info.plist $(ICON_STAMP)
+	@if command -v ldid >/dev/null; then ldid -S $(APP)/IPadDisplay; else echo "внимание: ldid не найден, бинарник без фейковой подписи"; fi
+	rm -rf $(APP)/IPadDisplay.dSYM
+	cd $(BUILD)/ios && rm -f ../IPadDisplay.ipa && zip -qr ../IPadDisplay.ipa Payload
+
+# --- тестовый приёмник для Mac ---
+viewer: $(BUILD)/ipd-viewer
+
+$(BUILD)/ipd-viewer: macos-viewer/main.m $(DEPS)
+	@mkdir -p $(BUILD)
+	$(CC) -target $(shell uname -m)-apple-macos12.0 $(CFLAGS) macos-viewer/main.m common/IPDClient.m -o $@ \
+		-framework Cocoa -framework AVFoundation -framework CoreMedia -framework QuartzCore
+
+clean:
+	rm -rf $(BUILD)
+
+.PHONY: all ios viewer clean

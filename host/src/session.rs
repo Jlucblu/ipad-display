@@ -1,0 +1,210 @@
+use crate::conn::Conn;
+use crate::platform::{now_us, Display, Event, MouseButton, PointerAction, Sink, Stream, StreamParams};
+use crate::protocol::{c2h, h2c, read_msg, write_msg, Hello, VERSION};
+use anyhow::{bail, Result};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Очередь кадров между кодером и сокетом. Маленькая намеренно: если сеть не успевает,
+/// лучше выбросить кадры и запросить ключевой, чем копить задержку.
+const QUEUE_DEPTH: usize = 3;
+
+#[derive(Default)]
+struct Stats {
+    inflight: HashMap<u32, u64>,
+    rtt_us: u64,
+    latency: Vec<u64>,
+    encode: Vec<u64>,
+    frames: u32,
+    bytes: u64,
+    dropped: u32,
+}
+
+impl Stats {
+    fn report(&mut self) -> String {
+        fn avg(v: &[u64]) -> f64 {
+            if v.is_empty() { 0.0 } else { v.iter().sum::<u64>() as f64 / v.len() as f64 / 1000.0 }
+        }
+        self.latency.sort_unstable();
+        let p95 = self.latency.get(self.latency.len() * 95 / 100).copied().unwrap_or(0) as f64 / 1000.0;
+        let s = format!(
+            "{} fps  {:.1} Мбит/с  задержка {:.1} мс (p95 {:.1})  захват+кодер {:.1} мс  rtt {:.1} мс  пропущено {}",
+            self.frames,
+            self.bytes as f64 * 8.0 / 1e6,
+            avg(&self.latency),
+            p95,
+            avg(&self.encode),
+            self.rtt_us as f64 / 1000.0,
+            self.dropped
+        );
+        self.latency.clear();
+        self.encode.clear();
+        self.frames = 0;
+        self.bytes = 0;
+        self.dropped = 0;
+        s
+    }
+}
+
+pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams) -> Result<()> {
+    conn.tune();
+    conn.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
+    let mut reader = conn.try_clone_conn()?;
+    let mut writer = conn;
+
+    let (ty, payload) = read_msg(&mut *reader)?;
+    if ty != c2h::HELLO {
+        bail!("ожидался HELLO, получен {ty:#x}");
+    }
+    let hello = Hello::parse(&payload)?;
+    eprintln!("клиент: протокол v{}, экран {}x{}, до {} fps", hello.version, hello.width, hello.height, hello.max_fps);
+    if hello.version != VERSION {
+        bail!("несовместимая версия протокола {} (нужна {VERSION})", hello.version);
+    }
+    let params = StreamParams { fps: base.fps.min(hello.max_fps.max(1) as u32), ..*base };
+
+    let (tx, rx) = sync_channel(QUEUE_DEPTH);
+    let sink = Arc::new(Sink::new(tx));
+    let stream: Arc<dyn Stream> = Arc::from(display.start_stream(&params, sink.clone())?);
+    eprintln!("поток: {}x{} @ {} fps, {} кбит/с", params.width, params.height, params.fps, params.bitrate_kbps);
+
+    let alive = Arc::new(AtomicBool::new(true));
+    let stats = Arc::new(Mutex::new(Stats::default()));
+    let rd = {
+        let (alive, stats, stream) = (alive.clone(), stats.clone(), stream.clone());
+        std::thread::spawn(move || {
+            let r = reader_loop(&mut *reader, &*stream, &stats);
+            alive.store(false, Ordering::SeqCst);
+            r
+        })
+    };
+
+    let res = writer_loop(&mut *writer, rx, &sink, &*stream, &stats, &alive, &params);
+    alive.store(false, Ordering::SeqCst);
+    writer.shutdown_conn();
+    let rres = rd.join().unwrap_or_else(|_| bail!("поток чтения упал"));
+    drop(stream); // останавливает захват и кодер
+    res.and(rres)
+}
+
+fn writer_loop(
+    w: &mut dyn Conn,
+    rx: Receiver<Event>,
+    sink: &Sink,
+    stream: &dyn Stream,
+    stats: &Mutex<Stats>,
+    alive: &AtomicBool,
+    p: &StreamParams,
+) -> Result<()> {
+    let mut frame_id: u32 = 0;
+    let mut waiting_key = true;
+    let mut next_ping = 0u64;
+    let mut next_report = now_us() + 1_000_000;
+
+    while alive.load(Ordering::SeqCst) {
+        let now = now_us();
+        if now >= next_ping {
+            write_msg(w, h2c::PING, &[&now.to_be_bytes()])?;
+            next_ping = now + 500_000;
+        }
+        if now >= next_report {
+            let text = stats.lock().unwrap().report();
+            eprintln!("{text}");
+            write_msg(w, h2c::STATS, &[text.as_bytes()])?;
+            next_report = now + 1_000_000;
+        }
+        let ev = match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(ev) => ev,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => bail!("кодер остановился"),
+        };
+        match ev {
+            Event::Config { sps, pps } => {
+                write_msg(
+                    w,
+                    h2c::CONFIG,
+                    &[
+                        &(p.width as u16).to_be_bytes(),
+                        &(p.height as u16).to_be_bytes(),
+                        &(sps.len() as u16).to_be_bytes(),
+                        &sps,
+                        &(pps.len() as u16).to_be_bytes(),
+                        &pps,
+                    ],
+                )?;
+            }
+            Event::Frame { data, capture_us, keyframe } => {
+                if sink.overflow.swap(false, Ordering::SeqCst) {
+                    // кадр выброшен из-за переполнения — поток для декодера испорчен до ключевого
+                    waiting_key = true;
+                    stream.request_keyframe();
+                    stats.lock().unwrap().dropped += 1;
+                }
+                if waiting_key && !keyframe {
+                    stats.lock().unwrap().dropped += 1;
+                    continue;
+                }
+                waiting_key = false;
+                frame_id = frame_id.wrapping_add(1);
+                {
+                    let mut s = stats.lock().unwrap();
+                    if s.inflight.len() > 256 {
+                        s.inflight.clear();
+                    }
+                    s.inflight.insert(frame_id, capture_us);
+                    s.encode.push(now_us().saturating_sub(capture_us));
+                    s.frames += 1;
+                    s.bytes += data.len() as u64;
+                }
+                write_msg(w, h2c::FRAME, &[&frame_id.to_be_bytes(), &[keyframe as u8], &data])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reader_loop(r: &mut dyn Conn, stream: &dyn Stream, stats: &Mutex<Stats>) -> Result<()> {
+    loop {
+        let (ty, p) = read_msg(r)?;
+        match ty {
+            c2h::FRAME_SHOWN if p.len() >= 4 => {
+                let id = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
+                let now = now_us();
+                let mut s = stats.lock().unwrap();
+                if let Some(cap) = s.inflight.remove(&id) {
+                    let one_way = s.rtt_us / 2;
+                    s.latency.push(now.saturating_sub(cap).saturating_sub(one_way));
+                }
+            }
+            c2h::PONG if p.len() >= 8 => {
+                let sent = u64::from_be_bytes(p[..8].try_into().unwrap());
+                stats.lock().unwrap().rtt_us = now_us().saturating_sub(sent);
+            }
+            c2h::KEYFRAME_REQ => stream.request_keyframe(),
+            c2h::POINTER if p.len() >= 6 => {
+                let action = match p[0] {
+                    0 => PointerAction::Move,
+                    1 => PointerAction::Down,
+                    _ => PointerAction::Up,
+                };
+                let button = match p[1] {
+                    1 => MouseButton::Right,
+                    2 => MouseButton::Middle,
+                    _ => MouseButton::Left,
+                };
+                let x = u16::from_be_bytes([p[2], p[3]]) as f64 / 65535.0;
+                let y = u16::from_be_bytes([p[4], p[5]]) as f64 / 65535.0;
+                stream.pointer(action, button, x, y);
+            }
+            c2h::SCROLL if p.len() >= 4 => {
+                let dx = i16::from_be_bytes([p[0], p[1]]) as f64 / 32767.0;
+                let dy = i16::from_be_bytes([p[2], p[3]]) as f64 / 32767.0;
+                stream.scroll(dx, dy);
+            }
+            _ => {}
+        }
+    }
+}

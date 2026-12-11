@@ -1,0 +1,15 @@
+[package]
+name = "ipd-host"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+plist = "1"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+debug = 1
