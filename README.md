@@ -2,8 +2,8 @@
 
 Use an old iPad as a low-latency USB second monitor.
 
-**Stack:** Rust host with per-OS adapters (macOS: `CGVirtualDisplay` + ScreenCaptureKit + VideoToolbox H.264 + CGEvent),
-transport over usbmuxd, Objective-C client for iOS 10 (`AVSampleBufferDisplayLayer`).
+**Stack:** Rust host with per-OS adapters (macOS: `CGVirtualDisplay` + ScreenCaptureKit + VideoToolbox H.264 + CGEvent + Core Audio tap),
+transport over usbmuxd, Objective-C client for iOS 10 (`AVSampleBufferDisplayLayer`, RemoteIO).
 Host status: macOS ✅ · Windows, Linux — planned.
 
 ## Tested on
@@ -43,13 +43,15 @@ Open **iPad Display** on the iPad, then on the Mac:
 host/target/release/ipd-host
 ```
 
-Grant Screen Recording and Accessibility to the terminal when asked. The host reconnects automatically.
+Grant Screen Recording, System Audio Recording and Accessibility to the terminal when asked. The host reconnects automatically.
+
+**Sound** plays on the iPad (the Mac is muted while it is connected); `--audio computer` keeps it on the Mac.
 
 **Gestures:** tap — click (double tap — double click) · drag — drag · long press or two-finger tap — right click ·
-two-finger pan — scroll.
+two-finger pan — scroll · three-finger tap — switch sound between iPad and computer.
 
 **Limitations:** the A6X decoder handles H.264 up to level 4.2, so the default stream is 1664×1248
-(native 2048×1536 goes black). `CGVirtualDisplay` is a private macOS API.
+(native 2048×1536 goes black). `CGVirtualDisplay` is a private macOS API. System audio capture needs macOS 14.2+.
 
 ## Links
 

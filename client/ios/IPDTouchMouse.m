@@ -6,12 +6,14 @@ typedef NS_ENUM(int, TMState) {
     TMPending,  // one finger down: waiting to see if it is a tap, drag or long press
     TMDrag,     // left button held, finger is dragging
     TMTwo,      // two fingers: scroll or right click
+    TMThree,    // three fingers: maybe a tap (switches the audio output)
     TMDone,     // gesture already handled (long press, 3+ fingers) — wait for all fingers to lift
 };
 
 static const CGFloat kSlop = 10;              // pt: moving further means it is not a tap
 static const NSTimeInterval kLongPress = 0.45;
 static const NSTimeInterval kTwoTapMax = 0.3;
+static const NSTimeInterval kThreeTapMax = 0.5;
 static const CGFloat kInertiaMin = 120;       // pt/s: slower means no inertia
 static const CGFloat kInertiaStop = 15;
 
@@ -27,6 +29,8 @@ static const CGFloat kInertiaStop = 15;
     NSTimeInterval _twoStart;
     CGPoint _twoStartC, _lastC;
     BOOL _twoMoved;
+    NSTimeInterval _threeStart;
+    CGPoint _threeStartC;
     CGPoint _vel;          // pt/s, smoothed
     NSTimeInterval _lastMoveT;
     CADisplayLink *_inertia;
@@ -98,12 +102,16 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
     } else if (_state == TMPending) {
         [self enterTwo];
     } else if (_state == TMTwo && _touches.count > 2) {
-        _state = TMDone; // three or more fingers — not our gesture
+        if (_touches.count == 3 && !_twoMoved) [self enterThree];
+        else _state = TMDone; // more fingers, or the two were already scrolling
+    } else if (_state == TMThree && _touches.count > 3) {
+        _state = TMDone; // four or more fingers — not our gesture
     }
 }
 
 - (void)enterTwo {
     [_longTimer invalidate]; _longTimer = nil;
+    if (_touches.count == 3) { [self enterThree]; return; }
     if (_touches.count != 2) { _state = TMDone; return; }
     _state = TMTwo;
     _twoStart = CACurrentMediaTime();
@@ -113,6 +121,13 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
     _lastMoveT = _twoStart;
     // the wheel scrolls whatever is under the cursor — put the cursor between the fingers
     [self pointer:IPDPointerMove button:IPDMouseLeft at:_twoStartC];
+}
+
+- (void)enterThree {
+    [_longTimer invalidate]; _longTimer = nil;
+    _state = TMThree;
+    _threeStart = CACurrentMediaTime();
+    _threeStartC = [self centroid];
 }
 
 - (void)longPress {
@@ -156,6 +171,9 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
         }
         break;
     }
+    case TMThree:
+        if (dist([self centroid], _threeStartC) > kSlop * 2) _state = TMDone; // a swipe, not a tap
+        break;
     default:
         break;
     }
@@ -189,6 +207,11 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
                 [self startInertia];
             }
         }
+        _state = TMIdle;
+        break;
+    case TMThree:
+        if (_touches.count) break; // wait until all three lift
+        if (!cancelled && CACurrentMediaTime() - _threeStart < kThreeTapMax && self.onThreeFingerTap) self.onThreeFingerTap();
         _state = TMIdle;
         break;
     case TMDone:

@@ -12,6 +12,9 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 // Called on the main thread. An empty status means connected — the label can be hidden.
 - (void)ipdClientStatusChanged:(NSString *)status;
 - (void)ipdClientStats:(NSString *)stats;
+@optional
+// Where the host is playing system audio now: 0 computer, 1 iPad.
+- (void)ipdClientAudioMode:(uint8_t)mode;
 @end
 
 @interface IPDClient : NSObject
@@ -19,6 +22,8 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 @property (nonatomic) uint16_t screenWidth;
 @property (nonatomic) uint16_t screenHeight;
 @property (nonatomic) uint8_t maxFps;
+// Ask the host for system audio and play it (set before -start).
+@property (nonatomic) BOOL audioEnabled;
 
 - (instancetype)initWithLayer:(AVSampleBufferDisplayLayer *)layer port:(uint16_t)port loopbackOnly:(BOOL)loopbackOnly;
 - (void)start;
@@ -30,4 +35,6 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 - (void)sendPointer:(IPDPointerAction)action button:(IPDMouseButton)button x:(float)x y:(float)y;
 // Content offset in screen fractions; dy > 0 moves content down.
 - (void)sendScrollX:(float)dx y:(float)dy;
+// 0 computer, 1 iPad; the host answers with -ipdClientAudioMode:.
+- (void)sendAudioMode:(uint8_t)mode;
 @end

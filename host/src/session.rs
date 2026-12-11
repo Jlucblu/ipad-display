@@ -1,16 +1,20 @@
 use crate::conn::Conn;
-use crate::platform::{now_us, Display, Event, MouseButton, PointerAction, Sink, Stream, StreamParams};
-use crate::protocol::{c2h, h2c, read_msg, write_msg, Hello, VERSION};
+use crate::platform::{
+    now_us, start_audio, AudioCapture, AudioPacket, Display, Event, MouseButton, PointerAction, Sink, Stream, StreamParams,
+};
+use crate::protocol::{c2h, h2c, read_msg, write_msg, AudioMode, Hello, VERSION};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Frame queue between the encoder and the socket. Deliberately small: if the link falls behind,
 /// it is better to drop frames and request a keyframe than to accumulate latency.
 const QUEUE_DEPTH: usize = 3;
+/// ~5 ms per packet: about 0.3 s of slack before audio is dropped.
+const AUDIO_QUEUE_DEPTH: usize = 64;
 
 #[derive(Default)]
 struct Stats {
@@ -55,11 +59,47 @@ impl Stats {
     }
 }
 
-pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams) -> Result<()> {
+/// System audio for one session: starts/stops capture as the mode changes.
+struct Audio<'a> {
+    wanted: bool,
+    mode: &'a AtomicU8,
+    tx: SyncSender<AudioPacket>,
+    capture: Mutex<Option<Box<dyn AudioCapture>>>,
+}
+
+impl Audio<'_> {
+    /// Applies the current mode and returns what is actually in effect.
+    fn apply(&self) -> AudioMode {
+        let mode = AudioMode::from_u8(self.mode.load(Ordering::SeqCst));
+        let mut cap = self.capture.lock().unwrap();
+        if !self.wanted || mode == AudioMode::Computer {
+            *cap = None; // dropping the capture unmutes the computer
+            return if self.wanted { AudioMode::Computer } else { mode };
+        }
+        match cap.as_ref() {
+            Some(c) => c.set_local_muted(true),
+            None => match start_audio(true, self.tx.clone()) {
+                Ok(c) => *cap = Some(c),
+                Err(e) => {
+                    eprintln!("audio: {e:#}");
+                    return AudioMode::Computer;
+                }
+            },
+        }
+        mode
+    }
+}
+
+fn send(w: &Mutex<Box<dyn Conn>>, ty: u8, parts: &[&[u8]]) -> std::io::Result<()> {
+    let mut g = w.lock().unwrap();
+    write_msg(&mut **g, ty, parts)
+}
+
+pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams, audio_mode: &AtomicU8) -> Result<()> {
     conn.tune();
     conn.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
     let mut reader = conn.try_clone_conn()?;
-    let mut writer = conn;
+    let writer = Mutex::new(conn);
 
     let (ty, payload) = read_msg(&mut *reader)?;
     if ty != c2h::HELLO {
@@ -67,12 +107,13 @@ pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams) -> R
     }
     let hello = Hello::parse(&payload)?;
     eprintln!(
-        "client: protocol v{}, screen {}x{}, up to {} fps, language {}",
+        "client: protocol v{}, screen {}x{}, up to {} fps, language {}, audio {}",
         hello.version,
         hello.width,
         hello.height,
         hello.max_fps,
-        if hello.russian { "ru" } else { "en" }
+        if hello.russian { "ru" } else { "en" },
+        if hello.wants_audio { "yes" } else { "no" }
     );
     if hello.version != VERSION {
         bail!("incompatible protocol version {} (need {VERSION})", hello.version);
@@ -81,30 +122,60 @@ pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams) -> R
 
     let (tx, rx) = sync_channel(QUEUE_DEPTH);
     let sink = Arc::new(Sink::new(tx));
-    let stream: Arc<dyn Stream> = Arc::from(display.start_stream(&params, sink.clone())?);
+    let stream: Box<dyn Stream> = display.start_stream(&params, sink.clone())?;
     eprintln!("stream: {}x{} @ {} fps, {} kbit/s", params.width, params.height, params.fps, params.bitrate_kbps);
 
-    let alive = Arc::new(AtomicBool::new(true));
-    let stats = Arc::new(Mutex::new(Stats::default()));
-    let rd = {
-        let (alive, stats, stream) = (alive.clone(), stats.clone(), stream.clone());
-        std::thread::spawn(move || {
-            let r = reader_loop(&mut *reader, &*stream, &stats);
+    let (atx, arx) = sync_channel::<AudioPacket>(AUDIO_QUEUE_DEPTH);
+    let audio = Audio { wanted: hello.wants_audio, mode: audio_mode, tx: atx, capture: Mutex::new(None) };
+    if hello.wants_audio {
+        let m = audio.apply();
+        send(&writer, h2c::AUDIO_STATE, &[&[m as u8]])?;
+    }
+
+    let alive = AtomicBool::new(true);
+    let stats = Mutex::new(Stats::default());
+    let res = std::thread::scope(|sc| {
+        let rd = sc.spawn(|| {
+            let r = reader_loop(&mut *reader, &*stream, &stats, &audio, &writer);
             alive.store(false, Ordering::SeqCst);
             r
-        })
-    };
-
-    let res = writer_loop(&mut *writer, rx, &sink, &*stream, &stats, &alive, &params, hello.russian);
-    alive.store(false, Ordering::SeqCst);
-    writer.shutdown_conn();
-    let rres = rd.join().unwrap_or_else(|_| bail!("reader thread panicked"));
+        });
+        let au = sc.spawn(|| {
+            let r = audio_loop(arx, &writer, &alive);
+            alive.store(false, Ordering::SeqCst);
+            r
+        });
+        let res = writer_loop(&writer, rx, &sink, &*stream, &stats, &alive, &params, hello.russian);
+        alive.store(false, Ordering::SeqCst);
+        writer.lock().unwrap().shutdown_conn();
+        let rres = rd.join().unwrap_or_else(|_| bail!("reader thread panicked"));
+        let ares = au.join().unwrap_or_else(|_| bail!("audio thread panicked"));
+        res.and(rres).and(ares)
+    });
+    *audio.capture.lock().unwrap() = None; // stop audio first: it unmutes the computer
     drop(stream); // stops capture and the encoder
-    res.and(rres)
+    res
+}
+
+/// Sends captured audio as it arrives; the format goes out first and whenever it changes.
+fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Box<dyn Conn>>, alive: &AtomicBool) -> Result<()> {
+    let mut format = (0u32, 0u8);
+    while alive.load(Ordering::SeqCst) {
+        let pkt = match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(p) => p,
+            Err(_) => continue, // timeout, or no capture running (all senders gone)
+        };
+        if (pkt.rate, pkt.channels) != format {
+            format = (pkt.rate, pkt.channels);
+            send(w, h2c::AUDIO_CONFIG, &[&pkt.rate.to_be_bytes(), &[pkt.channels]])?;
+        }
+        send(w, h2c::AUDIO, &[&pkt.pcm])?;
+    }
+    Ok(())
 }
 
 fn writer_loop(
-    w: &mut dyn Conn,
+    w: &Mutex<Box<dyn Conn>>,
     rx: Receiver<Event>,
     sink: &Sink,
     stream: &dyn Stream,
@@ -121,13 +192,15 @@ fn writer_loop(
     while alive.load(Ordering::SeqCst) {
         let now = now_us();
         if now >= next_ping {
-            write_msg(w, h2c::PING, &[&now.to_be_bytes()])?;
+            send(
+                    w, h2c::PING, &[&now.to_be_bytes()])?;
             next_ping = now + 500_000;
         }
         if now >= next_report {
             let (log, text) = stats.lock().unwrap().report(client_ru);
             eprintln!("{log}");
-            write_msg(w, h2c::STATS, &[text.as_bytes()])?;
+            send(
+                    w, h2c::STATS, &[text.as_bytes()])?;
             next_report = now + 1_000_000;
         }
         let ev = match rx.recv_timeout(Duration::from_millis(20)) {
@@ -137,7 +210,7 @@ fn writer_loop(
         };
         match ev {
             Event::Config { sps, pps } => {
-                write_msg(
+                send(
                     w,
                     h2c::CONFIG,
                     &[
@@ -173,14 +246,21 @@ fn writer_loop(
                     s.frames += 1;
                     s.bytes += data.len() as u64;
                 }
-                write_msg(w, h2c::FRAME, &[&frame_id.to_be_bytes(), &[keyframe as u8], &data])?;
+                send(
+                    w, h2c::FRAME, &[&frame_id.to_be_bytes(), &[keyframe as u8], &data])?;
             }
         }
     }
     Ok(())
 }
 
-fn reader_loop(r: &mut dyn Conn, stream: &dyn Stream, stats: &Mutex<Stats>) -> Result<()> {
+fn reader_loop(
+    r: &mut dyn Conn,
+    stream: &dyn Stream,
+    stats: &Mutex<Stats>,
+    audio: &Audio,
+    w: &Mutex<Box<dyn Conn>>,
+) -> Result<()> {
     loop {
         let (ty, p) = read_msg(r)?;
         match ty {
@@ -217,6 +297,12 @@ fn reader_loop(r: &mut dyn Conn, stream: &dyn Stream, stats: &Mutex<Stats>) -> R
                 let dx = i16::from_be_bytes([p[0], p[1]]) as f64 / 32767.0;
                 let dy = i16::from_be_bytes([p[2], p[3]]) as f64 / 32767.0;
                 stream.scroll(dx, dy);
+            }
+            c2h::AUDIO_MODE if !p.is_empty() => {
+                audio.mode.store(AudioMode::from_u8(p[0]) as u8, Ordering::SeqCst);
+                let m = audio.apply();
+                eprintln!("audio mode: {m:?}");
+                send(w, h2c::AUDIO_STATE, &[&[m as u8]])?;
             }
             _ => {}
         }

@@ -37,6 +37,9 @@ struct Args {
     /// Bitrate, kbit/s
     #[arg(long, default_value_t = 20000)]
     bitrate: u32,
+    /// Where system audio plays: the iPad (computer muted) or the computer; a three-finger tap on the iPad toggles it
+    #[arg(long, value_enum, default_value = "ipad")]
+    audio: protocol::AudioMode,
     /// List usbmuxd devices and exit
     #[arg(long)]
     list: bool,
@@ -92,13 +95,14 @@ fn run(args: Args) -> Result<()> {
     };
     let params = platform::StreamParams { width: ew & !1, height: eh & !1, fps: args.fps, bitrate_kbps: args.bitrate };
 
+    let audio_mode = std::sync::atomic::AtomicU8::new(args.audio as u8);
     let mut last_err = String::new();
     loop {
         match connect(&args) {
             Ok(c) => {
                 last_err.clear();
                 eprintln!("client connected");
-                if let Err(e) = session::run(c, display.as_ref(), &params) {
+                if let Err(e) = session::run(c, display.as_ref(), &params, &audio_mode) {
                     eprintln!("session ended: {e:#}");
                 }
             }

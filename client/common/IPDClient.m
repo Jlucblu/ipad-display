@@ -1,4 +1,5 @@
 #import "IPDClient.h"
+#import "IPDAudioPlayer.h"
 #import <CoreMedia/CoreMedia.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -10,8 +11,8 @@
 
 #define IPD_PROTOCOL_VERSION 2
 enum {
-    C2H_HELLO = 0x01, C2H_FRAME_SHOWN = 0x02, C2H_PONG = 0x03, C2H_KEYFRAME_REQ = 0x04, C2H_POINTER = 0x05, C2H_SCROLL = 0x06,
-    H2C_CONFIG = 0x81, H2C_FRAME = 0x82, H2C_PING = 0x83, H2C_STATS = 0x84,
+    C2H_HELLO = 0x01, C2H_FRAME_SHOWN = 0x02, C2H_PONG = 0x03, C2H_KEYFRAME_REQ = 0x04, C2H_POINTER = 0x05, C2H_SCROLL = 0x06, C2H_AUDIO_MODE = 0x07,
+    H2C_CONFIG = 0x81, H2C_FRAME = 0x82, H2C_PING = 0x83, H2C_STATS = 0x84, H2C_AUDIO_CONFIG = 0x85, H2C_AUDIO = 0x86, H2C_AUDIO_STATE = 0x87,
 };
 
 static BOOL readFully(int fd, void *buf, size_t n) {
@@ -50,6 +51,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     int _listenFd;            // guarded by _sendLock
     BOOL _suspended;          // guarded by _sendLock: app is in the background
     pthread_cond_t _resumeCond;
+    IPDAudioPlayer *_audio;
 }
 
 - (instancetype)initWithLayer:(AVSampleBufferDisplayLayer *)layer port:(uint16_t)port loopbackOnly:(BOOL)loopbackOnly {
@@ -62,6 +64,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
         _maxFps = 60;
         pthread_mutex_init(&_sendLock, NULL);
         pthread_cond_init(&_resumeCond, NULL);
+        _audio = [IPDAudioPlayer new];
     }
     return self;
 }
@@ -105,6 +108,10 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     wr16(p, (uint16_t)ix);
     wr16(p + 2, (uint16_t)iy);
     [self send:C2H_SCROLL payload:p length:4];
+}
+
+- (void)sendAudioMode:(uint8_t)mode {
+    [self send:C2H_AUDIO_MODE payload:&mode length:1];
 }
 
 - (int)openListener {
@@ -209,13 +216,14 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     _waitKey = YES;
     if (_fmt) { CFRelease(_fmt); _fmt = NULL; }
 
-    uint8_t hello[8];
+    uint8_t hello[9];
     wr16(hello, IPD_PROTOCOL_VERSION);
     wr16(hello + 2, _screenWidth);
     wr16(hello + 4, _screenHeight);
     hello[6] = _maxFps;
     // UI language iOS picked for the app: the host sends stats in the same language
     hello[7] = [NSBundle.mainBundle.preferredLocalizations.firstObject hasPrefix:@"ru"] ? 1 : 0;
+    hello[8] = _audioEnabled ? 1 : 0; // flags: bit 0 — play system audio
     [self send:C2H_HELLO payload:hello length:sizeof hello];
 
     size_t cap = 1 << 20;
@@ -238,11 +246,26 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
                     dispatch_async(dispatch_get_main_queue(), ^{ [self.delegate ipdClientStats:s ?: @""]; });
                     break;
                 }
+                case H2C_AUDIO_CONFIG:
+                    if (_audioEnabled && plen >= 5) [_audio configureRate:rd32(buf) channels:buf[4]];
+                    break;
+                case H2C_AUDIO:
+                    if (_audioEnabled) [_audio push:buf length:plen];
+                    break;
+                case H2C_AUDIO_STATE:
+                    if (plen >= 1) {
+                        uint8_t mode = buf[0];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if ([self.delegate respondsToSelector:@selector(ipdClientAudioMode:)]) [self.delegate ipdClientAudioMode:mode];
+                        });
+                    }
+                    break;
                 default: break;
             }
         }
     }
     free(buf);
+    [_audio stop];
 }
 
 - (void)handleConfig:(const uint8_t *)p length:(size_t)n {

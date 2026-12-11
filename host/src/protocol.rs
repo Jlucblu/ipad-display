@@ -12,6 +12,7 @@ pub mod c2h {
     pub const KEYFRAME_REQ: u8 = 0x04;
     pub const POINTER: u8 = 0x05;
     pub const SCROLL: u8 = 0x06;
+    pub const AUDIO_MODE: u8 = 0x07;
 }
 
 pub mod h2c {
@@ -19,6 +20,9 @@ pub mod h2c {
     pub const FRAME: u8 = 0x82;
     pub const PING: u8 = 0x83;
     pub const STATS: u8 = 0x84;
+    pub const AUDIO_CONFIG: u8 = 0x85;
+    pub const AUDIO: u8 = 0x86;
+    pub const AUDIO_STATE: u8 = 0x87;
 }
 
 /// Writes a message with a single write to avoid small packets.
@@ -52,6 +56,8 @@ pub struct Hello {
     pub max_fps: u8,
     /// optional byte after max_fps: 1 — client UI is Russian (otherwise English)
     pub russian: bool,
+    /// optional flags byte, bit 0: the client plays audio
+    pub wants_audio: bool,
 }
 
 impl Hello {
@@ -65,6 +71,25 @@ impl Hello {
             height: u16::from_be_bytes([p[4], p[5]]),
             max_fps: p[6],
             russian: p.get(7) == Some(&1),
+            wants_audio: p.get(8).is_some_and(|f| f & 1 != 0),
         })
+    }
+}
+
+/// Where system audio plays. Kept by the host across sessions, switched from the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum AudioMode {
+    /// only the computer (audio is not streamed)
+    Computer = 0,
+    /// only the iPad (the computer is muted)
+    Ipad = 1,
+}
+
+impl AudioMode {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => AudioMode::Ipad,
+            _ => AudioMode::Computer,
+        }
     }
 }

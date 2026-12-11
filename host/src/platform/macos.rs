@@ -1,10 +1,12 @@
-use super::{Display, DisplayOptions, Event, MouseButton, PointerAction, Sink, Stream, StreamParams};
+use super::{AudioCapture, AudioPacket, Display, DisplayOptions, Event, MouseButton, PointerAction, Sink, Stream, StreamParams};
 use anyhow::{bail, Result};
 use std::ffi::{c_char, c_void, CStr};
+use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 
 type ConfigCb = extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize);
 type FrameCb = extern "C" fn(*mut c_void, *const u8, usize, u64, i32);
+type AudioCb = extern "C" fn(*mut c_void, *const i16, usize, u32, u32);
 
 extern "C" {
     fn ipd_mac_now_us() -> u64;
@@ -20,6 +22,9 @@ extern "C" {
     fn ipd_mac_pointer(display: u32, action: i32, button: i32, x: f64, y: f64);
     fn ipd_mac_scroll(display: u32, dx: f64, dy: f64);
     fn ipd_mac_release_buttons();
+    fn ipd_mac_audio_start(muted: i32, cb: AudioCb, ctx: *mut c_void, err: *mut c_char, err_len: usize) -> *mut c_void;
+    fn ipd_mac_audio_set_muted(h: *mut c_void, muted: i32);
+    fn ipd_mac_audio_stop(h: *mut c_void);
 }
 
 pub fn now_us() -> u64 {
@@ -121,4 +126,52 @@ extern "C" fn on_frame(ctx: *mut c_void, data: *const u8, len: usize, capture_us
     let sink = unsafe { &*(ctx as *const Sink) };
     let data = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
     sink.push_frame(Event::Frame { data, capture_us, keyframe: key != 0 });
+}
+
+// ---------- system audio ----------
+
+struct MacAudio {
+    handle: *mut c_void,
+    ctx: *mut c_void, // Box<SyncSender<AudioPacket>>
+}
+
+// The shim serializes its own state; ctx lives until ipd_mac_audio_stop returns.
+unsafe impl Send for MacAudio {}
+unsafe impl Sync for MacAudio {}
+
+pub fn start_audio(muted: bool, tx: SyncSender<AudioPacket>) -> Result<Box<dyn AudioCapture>> {
+    let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+    let mut err = [0 as c_char; 512];
+    let h = unsafe { ipd_mac_audio_start(muted as i32, on_audio, ctx, err.as_mut_ptr(), err.len()) };
+    if h.is_null() {
+        unsafe { drop(Box::from_raw(ctx as *mut SyncSender<AudioPacket>)) };
+        bail!("failed to start audio capture: {}", cstr(&err));
+    }
+    Ok(Box::new(MacAudio { handle: h, ctx }))
+}
+
+impl AudioCapture for MacAudio {
+    fn set_local_muted(&self, muted: bool) {
+        unsafe { ipd_mac_audio_set_muted(self.handle, muted as i32) }
+    }
+}
+
+impl Drop for MacAudio {
+    fn drop(&mut self) {
+        unsafe {
+            ipd_mac_audio_stop(self.handle); // no more callbacks after this returns
+            drop(Box::from_raw(self.ctx as *mut SyncSender<AudioPacket>));
+        }
+    }
+}
+
+/// Runs on the Core Audio IO thread: copy and hand off without blocking.
+extern "C" fn on_audio(ctx: *mut c_void, pcm: *const i16, frames: usize, rate: u32, channels: u32) {
+    let tx = unsafe { &*(ctx as *const SyncSender<AudioPacket>) };
+    let samples = unsafe { std::slice::from_raw_parts(pcm, frames * channels as usize) };
+    let mut bytes = Vec::with_capacity(samples.len() * 2);
+    for s in samples {
+        bytes.extend_from_slice(&s.to_le_bytes());
+    }
+    let _ = tx.try_send(AudioPacket { pcm: bytes, rate, channels: channels as u8 });
 }

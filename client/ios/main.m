@@ -16,6 +16,9 @@
     UILabel *_status;
     UILabel *_stats;
     IPDTouchMouse *_mouse;
+    UILabel *_toast;
+    uint8_t _audioMode;
+    BOOL _audioModeKnown;
 }
 
 - (void)loadView {
@@ -47,7 +50,21 @@
     _client.screenWidth = (uint16_t)MAX(px.width, px.height);
     _client.screenHeight = (uint16_t)MIN(px.width, px.height);
     _client.maxFps = 60;
+    _client.audioEnabled = YES;
     _mouse = [[IPDTouchMouse alloc] initWithView:self.view client:_client];
+    __weak IPDViewController *weakSelf = self;
+    _mouse.onThreeFingerTap = ^{ [weakSelf cycleAudioMode]; };
+
+    _toast = [UILabel new];
+    _toast.textColor = UIColor.whiteColor;
+    _toast.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7];
+    _toast.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
+    _toast.textAlignment = NSTextAlignmentCenter;
+    _toast.layer.cornerRadius = 12;
+    _toast.layer.masksToBounds = YES;
+    _toast.alpha = 0;
+    _toast.userInteractionEnabled = NO;
+    [self.view addSubview:_toast];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:_client selector:@selector(suspend) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [nc addObserver:_client selector:@selector(resume) name:UIApplicationWillEnterForegroundNotification object:nil];
@@ -59,6 +76,36 @@
     _status.frame = self.view.bounds;
     [_stats sizeToFit];
     _stats.frame = CGRectMake(0, 0, _stats.frame.size.width + 8, _stats.text.length ? _stats.frame.size.height + 4 : 0);
+}
+
+// toggles between the iPad and the computer
+- (void)cycleAudioMode {
+    [_client sendAudioMode:_audioMode == 1 ? 0 : 1];
+}
+
+- (void)ipdClientAudioMode:(uint8_t)mode {
+    BOOL show = _audioModeKnown && mode != _audioMode; // not on connect, only when it changes
+    _audioMode = mode;
+    _audioModeKnown = YES;
+    if (show) [self showToast:[self audioModeName:mode]];
+}
+
+- (NSString *)audioModeName:(uint8_t)mode {
+    switch (mode) {
+        case 1: return NSLocalizedString(@"Sound: iPad", nil);
+        default: return NSLocalizedString(@"Sound: computer", nil);
+    }
+}
+
+- (void)showToast:(NSString *)text {
+    _toast.text = text;
+    CGSize s = [_toast sizeThatFits:CGSizeMake(600, 60)];
+    CGSize b = self.view.bounds.size;
+    _toast.frame = CGRectMake((b.width - s.width - 40) / 2, b.height - s.height - 80, s.width + 40, s.height + 20);
+    [self.view bringSubviewToFront:_toast];
+    [_toast.layer removeAllAnimations];
+    _toast.alpha = 1;
+    [UIView animateWithDuration:0.4 delay:1.4 options:0 animations:^{ self->_toast.alpha = 0; } completion:nil];
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }

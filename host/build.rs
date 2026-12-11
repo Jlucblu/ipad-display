@@ -9,7 +9,7 @@ fn main() {
             .flag("-Wall")
             .flag("-Wno-unused-parameter")
             .compile("ipd_mac_shim");
-        for fw in ["Foundation", "CoreGraphics", "ScreenCaptureKit", "VideoToolbox", "CoreMedia", "CoreVideo"] {
+        for fw in ["Foundation", "CoreGraphics", "ScreenCaptureKit", "CoreAudio", "VideoToolbox", "CoreMedia", "CoreVideo"] {
             println!("cargo:rustc-link-lib=framework={fw}");
         }
     }

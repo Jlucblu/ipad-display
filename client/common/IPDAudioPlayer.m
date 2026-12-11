@@ -1,0 +1,161 @@
+#import "IPDAudioPlayer.h"
+#import <AudioToolbox/AudioToolbox.h>
+#if TARGET_OS_IPHONE
+#import <AVFoundation/AVFoundation.h>
+#endif
+#include <stdatomic.h>
+#include <stdbool.h>
+
+// Jitter buffer: start (and restart after an underrun) once 30 ms are queued; if clock drift
+// lets more than 90 ms pile up, skip back to 30 ms so latency does not creep.
+static const double kTargetSec = 0.030;
+static const double kMaxSec = 0.090;
+
+// Lock-free single-producer / single-consumer ring, counted in samples.
+typedef struct {
+    int16_t *buf;
+    uint64_t cap;
+    _Atomic uint64_t w, r;
+    uint64_t target, max;
+    uint32_t channels;
+    bool priming; // touched only by the render thread
+} IPDRing;
+
+static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
+                               UInt32 bus, UInt32 frames, AudioBufferList *io) {
+    IPDRing *rb = ref;
+    int16_t *out = io->mBuffers[0].mData;
+    uint64_t need = (uint64_t)frames * rb->channels;
+    uint64_t w = atomic_load_explicit(&rb->w, memory_order_acquire);
+    uint64_t r = atomic_load_explicit(&rb->r, memory_order_relaxed);
+    uint64_t fill = w - r;
+    if (rb->priming) {
+        if (fill < rb->target) { memset(out, 0, need * sizeof(int16_t)); return noErr; }
+        rb->priming = false;
+    }
+    if (fill > rb->max) { r = w - rb->target; fill = rb->target; }
+    uint64_t n = fill < need ? fill : need;
+    for (uint64_t i = 0; i < n; i++) out[i] = rb->buf[(r + i) % rb->cap];
+    if (n < need) {
+        memset(out + n, 0, (need - n) * sizeof(int16_t));
+        rb->priming = true; // underrun: wait for the buffer to refill
+    }
+    atomic_store_explicit(&rb->r, r + n, memory_order_release);
+    return noErr;
+}
+
+@implementation IPDAudioPlayer {
+    AudioComponentInstance _unit;
+    IPDRing *_ring;
+    uint32_t _rate, _channels;
+    NSLock *_lock;
+}
+
+- (instancetype)init {
+    if ((self = [super init])) _lock = [NSLock new];
+    return self;
+}
+
+- (void)dealloc { [self stopLocked]; }
+
+- (void)configureRate:(uint32_t)rate channels:(uint32_t)channels {
+    if (!rate || !channels || channels > 8) return;
+    [_lock lock];
+    if (!(_unit && rate == _rate && channels == _channels)) {
+        [self stopLocked];
+        [self startRate:rate channels:channels];
+    }
+    [_lock unlock];
+}
+
+- (void)startRate:(uint32_t)rate channels:(uint32_t)channels {
+#if TARGET_OS_IPHONE
+    AVAudioSession *session = AVAudioSession.sharedInstance;
+    [session setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
+    [session setPreferredSampleRate:rate error:nil];
+    [session setPreferredIOBufferDuration:0.005 error:nil];
+    [session setActive:YES error:nil];
+#endif
+    IPDRing *rb = calloc(1, sizeof *rb);
+    rb->channels = channels;
+    rb->cap = (uint64_t)rate * channels; // one second
+    rb->buf = calloc(rb->cap, sizeof(int16_t));
+    rb->target = (uint64_t)(rate * kTargetSec) * channels;
+    rb->max = (uint64_t)(rate * kMaxSec) * channels;
+    rb->priming = true;
+
+    AudioComponentDescription desc = {
+        .componentType = kAudioUnitType_Output,
+#if TARGET_OS_IPHONE
+        .componentSubType = kAudioUnitSubType_RemoteIO,
+#else
+        .componentSubType = kAudioUnitSubType_DefaultOutput,
+#endif
+        .componentManufacturer = kAudioUnitManufacturer_Apple,
+    };
+    AudioComponent comp = AudioComponentFindNext(NULL, &desc);
+    AudioComponentInstance unit = NULL;
+    if (!comp || AudioComponentInstanceNew(comp, &unit) != noErr) { free(rb->buf); free(rb); return; }
+
+    AudioStreamBasicDescription fmt = {
+        .mSampleRate = rate,
+        .mFormatID = kAudioFormatLinearPCM,
+        .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+        .mChannelsPerFrame = channels,
+        .mBitsPerChannel = 16,
+        .mBytesPerFrame = 2 * channels,
+        .mFramesPerPacket = 1,
+        .mBytesPerPacket = 2 * channels,
+    };
+    AURenderCallbackStruct cb = {renderCallback, rb};
+    OSStatus st = AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &fmt, sizeof fmt);
+    if (st == noErr) st = AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
+    if (st == noErr) st = AudioUnitInitialize(unit);
+    if (st == noErr) st = AudioOutputUnitStart(unit);
+    if (st != noErr) {
+        NSLog(@"ipd: audio output failed (%d)", (int)st);
+        AudioComponentInstanceDispose(unit);
+        free(rb->buf); free(rb);
+        return;
+    }
+    _unit = unit;
+    _ring = rb;
+    _rate = rate;
+    _channels = channels;
+}
+
+- (void)push:(const void *)pcm length:(size_t)bytes {
+    [_lock lock];
+    IPDRing *rb = _ring;
+    if (rb) {
+        uint64_t n = bytes / sizeof(int16_t);
+        n -= n % rb->channels;
+        uint64_t w = atomic_load_explicit(&rb->w, memory_order_relaxed);
+        uint64_t r = atomic_load_explicit(&rb->r, memory_order_acquire);
+        if (n <= rb->cap - (w - r)) { // otherwise the buffer is full: drop this chunk
+            const int16_t *src = pcm;
+            for (uint64_t i = 0; i < n; i++) rb->buf[(w + i) % rb->cap] = src[i];
+            atomic_store_explicit(&rb->w, w + n, memory_order_release);
+        }
+    }
+    [_lock unlock];
+}
+
+- (void)stop {
+    [_lock lock];
+    [self stopLocked];
+    [_lock unlock];
+}
+
+- (void)stopLocked {
+    if (_unit) {
+        AudioOutputUnitStop(_unit); // synchronous: no render callbacks after this
+        AudioUnitUninitialize(_unit);
+        AudioComponentInstanceDispose(_unit);
+        _unit = NULL;
+    }
+    if (_ring) { free(_ring->buf); free(_ring); _ring = NULL; }
+    _rate = _channels = 0;
+}
+
+@end

@@ -40,6 +40,19 @@ pub enum MouseButton {
     Middle,
 }
 
+/// A chunk of captured system audio: interleaved signed 16-bit little-endian PCM.
+pub struct AudioPacket {
+    pub pcm: Vec<u8>,
+    pub rate: u32,
+    pub channels: u8,
+}
+
+/// Running system-audio capture; stopped in Drop (which also unmutes the computer).
+pub trait AudioCapture: Send + Sync {
+    /// true: the computer's own output is silenced while captured audio goes to the client
+    fn set_local_muted(&self, muted: bool);
+}
+
 /// Where the adapter puts encoded frames.
 pub struct Sink {
     tx: SyncSender<Event>,
@@ -80,9 +93,9 @@ pub trait Stream: Send + Sync {
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{create_display, now_us, run_main_loop};
+pub use macos::{create_display, now_us, run_main_loop, start_audio};
 
 #[cfg(not(target_os = "macos"))]
 mod unsupported;
 #[cfg(not(target_os = "macos"))]
-pub use unsupported::{create_display, now_us, run_main_loop};
+pub use unsupported::{create_display, now_us, run_main_loop, start_audio};

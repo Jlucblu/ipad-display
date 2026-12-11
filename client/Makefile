@@ -2,7 +2,7 @@ CC      := xcrun clang
 SDK_IOS ?= $(abspath ../toolchain/iPhoneOS14.5.sdk)
 BUILD   := build
 CFLAGS  := -fobjc-arc -O2 -g -Wall -Wno-unused-parameter -Icommon -Werror=unguarded-availability
-DEPS    := common/IPDClient.m common/IPDClient.h
+DEPS    := common/IPDClient.m common/IPDClient.h common/IPDAudioPlayer.m common/IPDAudioPlayer.h
 APP     := $(BUILD)/ios/Payload/IPadDisplay.app
 
 all: ios viewer
@@ -20,8 +20,8 @@ $(ICON_STAMP): ios/icon/make_icon.swift
 
 $(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h $(DEPS)
 	@mkdir -p $(APP)
-	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m common/IPDClient.m -o $@ \
-		-framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework CoreGraphics
+	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m common/IPDClient.m common/IPDAudioPlayer.m -o $@ \
+		-framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework CoreGraphics -framework AudioToolbox
 
 $(APP)/Info.plist: ios/Info.plist
 	@mkdir -p $(APP)
@@ -43,8 +43,8 @@ viewer: $(BUILD)/ipd-viewer
 
 $(BUILD)/ipd-viewer: macos-viewer/main.m $(DEPS)
 	@mkdir -p $(BUILD)
-	$(CC) -target $(shell uname -m)-apple-macos12.0 $(CFLAGS) macos-viewer/main.m common/IPDClient.m -o $@ \
-		-framework Cocoa -framework AVFoundation -framework CoreMedia -framework QuartzCore
+	$(CC) -target $(shell uname -m)-apple-macos12.0 $(CFLAGS) macos-viewer/main.m common/IPDClient.m common/IPDAudioPlayer.m -o $@ \
+		-framework Cocoa -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework AudioToolbox
 
 clean:
 	rm -rf $(BUILD)

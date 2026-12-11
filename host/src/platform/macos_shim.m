@@ -5,6 +5,9 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <CoreAudio/CoreAudio.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#import <CoreAudio/CATapDescription.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <mach/mach_time.h>
 #include <stdatomic.h>
@@ -484,4 +487,156 @@ void ipd_mac_release_buttons(void) {
             if (e) { CGEventPost(kCGHIDEventTap, e); CFRelease(e); }
         }
     s_buttons = 0;
+}
+
+// ---------- system audio: Core Audio process tap (macOS 14.2+) ----------
+// A private global tap mixes everything the system plays down to stereo. It is read through a
+// private aggregate device. muteBehavior decides whether the computer keeps playing it too.
+
+typedef void (*ipd_audio_cb)(void *ctx, const int16_t *pcm, size_t frames, uint32_t rate, uint32_t channels);
+
+@interface IPDAudio : NSObject {
+@public
+    AudioObjectID _tap, _agg;
+    AudioDeviceIOProcID _proc;
+    id _desc; // CATapDescription
+    ipd_audio_cb _cb;
+    void *_ctx;
+    AudioStreamBasicDescription _fmt;
+    int16_t *_buf;
+    size_t _bufSamples;
+    atomic_bool _stopped;
+}
+@end
+@implementation IPDAudio
+@end
+
+static AudioObjectPropertyAddress ipd_addr(AudioObjectPropertySelector s) {
+    return (AudioObjectPropertyAddress){s, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+}
+
+static NSString *ipd_default_output_uid(void) {
+    AudioObjectPropertyAddress a = ipd_addr(kAudioHardwarePropertyDefaultSystemOutputDevice);
+    AudioObjectID dev = 0;
+    UInt32 size = sizeof dev;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &size, &dev) != noErr || !dev) return nil;
+    a = ipd_addr(kAudioDevicePropertyDeviceUID);
+    CFStringRef uid = NULL;
+    size = sizeof uid;
+    if (AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &uid) != noErr || !uid) return nil;
+    return CFBridgingRelease(uid);
+}
+
+static void ipd_audio_teardown(IPDAudio *a) {
+    if (a->_agg && a->_proc) { AudioDeviceStop(a->_agg, a->_proc); AudioDeviceDestroyIOProcID(a->_agg, a->_proc); }
+    if (a->_agg) AudioHardwareDestroyAggregateDevice(a->_agg);
+    if (@available(macOS 14.2, *)) { if (a->_tap) AudioHardwareDestroyProcessTap(a->_tap); }
+    a->_proc = NULL; a->_agg = 0; a->_tap = 0;
+    free(a->_buf); a->_buf = NULL;
+}
+
+void *ipd_mac_audio_start(int muted, ipd_audio_cb cb, void *ctx, char *err, size_t errLen) {
+    if (@available(macOS 14.2, *)) {
+        @autoreleasepool {
+            IPDAudio *a = [IPDAudio new];
+            a->_cb = cb; a->_ctx = ctx;
+            atomic_store(&a->_stopped, false);
+
+            CATapDescription *d = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
+            d.name = @"iPad Display";
+            d.privateTap = YES;
+            d.muteBehavior = muted ? CATapMuted : CATapUnmuted;
+            a->_desc = d;
+            OSStatus st = AudioHardwareCreateProcessTap(d, &a->_tap);
+            if (st != noErr) {
+                snprintf(err, errLen, "AudioHardwareCreateProcessTap failed (%d) — is System Audio Recording allowed for the terminal?", (int)st);
+                return NULL;
+            }
+            AudioObjectPropertyAddress fa = ipd_addr(kAudioTapPropertyFormat);
+            UInt32 size = sizeof a->_fmt;
+            st = AudioObjectGetPropertyData(a->_tap, &fa, 0, NULL, &size, &a->_fmt);
+            if (st != noErr || a->_fmt.mFormatID != kAudioFormatLinearPCM || !(a->_fmt.mFormatFlags & kAudioFormatFlagIsFloat) ||
+                a->_fmt.mBitsPerChannel != 32 || a->_fmt.mChannelsPerFrame == 0) {
+                snprintf(err, errLen, "unexpected tap format (%d)", (int)st);
+                ipd_audio_teardown(a);
+                return NULL;
+            }
+
+            NSMutableDictionary *agg = [@{
+                @kAudioAggregateDeviceUIDKey: NSUUID.UUID.UUIDString,
+                @kAudioAggregateDeviceNameKey: @"iPad Display Tap",
+                @kAudioAggregateDeviceIsPrivateKey: @YES,
+                @kAudioAggregateDeviceTapAutoStartKey: @YES,
+                @kAudioAggregateDeviceTapListKey: @[ @{ @kAudioSubTapUIDKey: d.UUID.UUIDString, @kAudioSubTapDriftCompensationKey: @YES } ],
+            } mutableCopy];
+            NSString *out = ipd_default_output_uid(); // the output device clocks the aggregate
+            if (out) {
+                agg[@kAudioAggregateDeviceMainSubDeviceKey] = out;
+                agg[@kAudioAggregateDeviceSubDeviceListKey] = @[ @{ @kAudioSubDeviceUIDKey: out } ];
+            }
+            st = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)agg, &a->_agg);
+            if (st != noErr) {
+                snprintf(err, errLen, "AudioHardwareCreateAggregateDevice failed (%d)", (int)st);
+                ipd_audio_teardown(a);
+                return NULL;
+            }
+            // small IO buffer: ~5 ms at 48 kHz
+            UInt32 frames = 256;
+            AudioObjectPropertyAddress ba = ipd_addr(kAudioDevicePropertyBufferFrameSize);
+            AudioObjectSetPropertyData(a->_agg, &ba, 0, NULL, sizeof frames, &frames);
+
+            a->_bufSamples = 8192;
+            a->_buf = malloc(a->_bufSamples * sizeof(int16_t));
+            __unsafe_unretained IPDAudio *ua = a;
+            st = AudioDeviceCreateIOProcIDWithBlock(&a->_proc, a->_agg, NULL,
+                ^(const AudioTimeStamp *now, const AudioBufferList *in, const AudioTimeStamp *inTime,
+                  AudioBufferList *outData, const AudioTimeStamp *outTime) {
+                    if (atomic_load(&ua->_stopped) || !in || in->mNumberBuffers == 0) return;
+                    UInt32 ch = ua->_fmt.mChannelsPerFrame;
+                    BOOL interleaved = !(ua->_fmt.mFormatFlags & kAudioFormatFlagIsNonInterleaved);
+                    size_t frames = interleaved ? in->mBuffers[0].mDataByteSize / (sizeof(float) * ch)
+                                                : in->mBuffers[0].mDataByteSize / sizeof(float);
+                    if (frames * ch > ua->_bufSamples) frames = ua->_bufSamples / ch;
+                    for (size_t f = 0; f < frames; f++) {
+                        for (UInt32 c = 0; c < ch; c++) {
+                            float v = interleaved ? ((const float *)in->mBuffers[0].mData)[f * ch + c]
+                                                  : (c < in->mNumberBuffers ? ((const float *)in->mBuffers[c].mData)[f] : 0);
+                            v = v > 1 ? 1 : v < -1 ? -1 : v;
+                            ua->_buf[f * ch + c] = (int16_t)lrintf(v * 32767.0f);
+                        }
+                    }
+                    ua->_cb(ua->_ctx, ua->_buf, frames, (uint32_t)ua->_fmt.mSampleRate, ch);
+                });
+            if (st == noErr) st = AudioDeviceStart(a->_agg, a->_proc);
+            if (st != noErr) {
+                snprintf(err, errLen, "starting the tap device failed (%d)", (int)st);
+                ipd_audio_teardown(a);
+                return NULL;
+            }
+            fprintf(stderr, "audio: %.0f Hz, %u ch, computer %s\n", a->_fmt.mSampleRate, (unsigned)a->_fmt.mChannelsPerFrame,
+                    muted ? "muted" : "playing");
+            return (__bridge_retained void *)a;
+        }
+    }
+    snprintf(err, errLen, "system audio capture needs macOS 14.2 or later");
+    return NULL;
+}
+
+void ipd_mac_audio_set_muted(void *h, int muted) {
+    if (@available(macOS 14.2, *)) {
+        IPDAudio *a = (__bridge IPDAudio *)h;
+        CATapDescription *d = a->_desc;
+        d.muteBehavior = muted ? CATapMuted : CATapUnmuted;
+        AudioObjectPropertyAddress da = ipd_addr(kAudioTapPropertyDescription);
+        CFTypeRef ref = (__bridge CFTypeRef)d;
+        OSStatus st = AudioObjectSetPropertyData(a->_tap, &da, 0, NULL, sizeof ref, &ref);
+        if (st != noErr) fprintf(stderr, "audio: could not change mute (%d)\n", (int)st);
+        else fprintf(stderr, "audio: computer %s\n", muted ? "muted" : "playing");
+    }
+}
+
+void ipd_mac_audio_stop(void *h) {
+    IPDAudio *a = (__bridge_transfer IPDAudio *)h;
+    atomic_store(&a->_stopped, true);
+    ipd_audio_teardown(a); // destroying the tap also unmutes the computer
 }
