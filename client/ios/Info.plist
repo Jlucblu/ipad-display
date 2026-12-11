@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleDevelopmentRegion</key><string>ru</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleLocalizations</key><array><string>en</string><string>ru</string></array>
 	<key>CFBundleDisplayName</key><string>iPad Display</string>
 	<key>CFBundleExecutable</key><string>IPadDisplay</string>
 	<key>CFBundleIdentifier</key><string>local.ipad-display.client</string>

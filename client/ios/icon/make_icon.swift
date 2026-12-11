@@ -1,5 +1,5 @@
-// Рисует иконку приложения во всех нужных iPad (iOS 10) размерах.
-// Запуск: xcrun swift make_icon.swift <папка> — кладёт PNG прямо в бандл.
+// Draws the app icon in every size an iPad (iOS 10) needs.
+// Usage: xcrun swift make_icon.swift <dir> — writes the PNGs straight into the bundle.
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -14,12 +14,12 @@ func linear(_ ctx: CGContext, _ colors: [CGColor], from: CGPoint, to: CGPoint) {
     ctx.drawLinearGradient(g, start: from, end: to, options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 }
 
-/// Рисует в координатах 1024×1024, начало — сверху слева.
+/// Draws in 1024×1024 coordinates with the origin at the top left.
 func draw(_ ctx: CGContext) {
-    // фон
+    // background
     linear(ctx, [rgb(0x1E1B4B), rgb(0x1D4ED8)], from: CGPoint(x: 0, y: 0), to: CGPoint(x: 1024, y: 1024))
 
-    // задний план: монитор компьютера (контур + подставка)
+    // background: a computer monitor (outline + stand)
     let mon = CGRect(x: 120, y: 210, width: 600, height: 400)
     ctx.setStrokeColor(rgb(0xFFFFFF, 0.38))
     ctx.setLineWidth(30)
@@ -30,7 +30,7 @@ func draw(_ ctx: CGContext) {
     ctx.addPath(CGPath(roundedRect: CGRect(x: 300, y: 690, width: 240, height: 30), cornerWidth: 15, cornerHeight: 15, transform: nil))
     ctx.fillPath()
 
-    // передний план: iPad в альбомной ориентации с тенью
+    // foreground: a landscape iPad with a shadow
     let pad = CGRect(x: 390, y: 400, width: 520, height: 400)
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: 24), blur: 60, color: rgb(0x000000, 0.45))
@@ -39,7 +39,7 @@ func draw(_ ctx: CGContext) {
     ctx.fillPath()
     ctx.restoreGState()
 
-    // экран iPad — то же изображение, что и у «монитора»: он его продолжает
+    // iPad screen — the same image as the monitor: it extends it
     let screen = pad.insetBy(dx: 34, dy: 34)
     ctx.saveGState()
     ctx.addPath(CGPath(roundedRect: screen, cornerWidth: 22, cornerHeight: 22, transform: nil))
@@ -48,7 +48,7 @@ func draw(_ ctx: CGContext) {
            to: CGPoint(x: screen.maxX, y: screen.maxY))
     ctx.restoreGState()
 
-    // касание: кольцо под кончиком курсора
+    // touch: a ring under the cursor tip
     let tip = CGPoint(x: 610, y: 545)
     ctx.setStrokeColor(rgb(0xFFFFFF, 0.85))
     ctx.setLineWidth(12)
@@ -56,7 +56,7 @@ func draw(_ ctx: CGContext) {
     ctx.setFillColor(rgb(0xFFFFFF, 0.22))
     ctx.fillEllipse(in: CGRect(x: tip.x - 58, y: tip.y - 58, width: 116, height: 116))
 
-    // курсор-стрелка
+    // arrow cursor
     let arrow: [CGPoint] = [(0, 0), (0, 17), (4, 13.2), (6.8, 19.6), (9.6, 18.4), (6.9, 12.2), (12, 12)]
         .map { CGPoint(x: tip.x + $0.0 * 11, y: tip.y + $0.1 * 11) }
     let path = CGMutablePath()
@@ -85,7 +85,7 @@ func render(size: Int, to url: URL) {
 }
 
 let out = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ".")
-// имена — как у Xcode для iPad без asset catalog; в Info.plist — CFBundleIcons~ipad
+// names match what Xcode emits for iPad without an asset catalog; Info.plist uses CFBundleIcons~ipad
 let sizes: [(String, Int)] = [
     ("AppIcon29x29~ipad", 29), ("AppIcon29x29@2x~ipad", 58),
     ("AppIcon40x40~ipad", 40), ("AppIcon40x40@2x~ipad", 80),

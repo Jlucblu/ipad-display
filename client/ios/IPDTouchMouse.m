@@ -2,17 +2,17 @@
 #import <QuartzCore/QuartzCore.h>
 
 typedef NS_ENUM(int, TMState) {
-    TMIdle,     // пальцев нет
-    TMPending,  // один палец лёг: ждём, тап это, перетаскивание или удержание
-    TMDrag,     // левая кнопка зажата, палец ведёт
-    TMTwo,      // два пальца: прокрутка или правый клик
-    TMDone,     // жест уже отработан (удержание, 3+ пальцев) — ждём, пока все пальцы уйдут
+    TMIdle,     // no fingers
+    TMPending,  // one finger down: waiting to see if it is a tap, drag or long press
+    TMDrag,     // left button held, finger is dragging
+    TMTwo,      // two fingers: scroll or right click
+    TMDone,     // gesture already handled (long press, 3+ fingers) — wait for all fingers to lift
 };
 
-static const CGFloat kSlop = 10;              // pt: сдвиг больше — уже не тап
+static const CGFloat kSlop = 10;              // pt: moving further means it is not a tap
 static const NSTimeInterval kLongPress = 0.45;
 static const NSTimeInterval kTwoTapMax = 0.3;
-static const CGFloat kInertiaMin = 120;       // pt/с: медленнее — без инерции
+static const CGFloat kInertiaMin = 120;       // pt/s: slower means no inertia
 static const CGFloat kInertiaStop = 15;
 
 @implementation IPDTouchMouse {
@@ -23,11 +23,11 @@ static const CGFloat kInertiaStop = 15;
     UITouch *_primary;
     CGPoint _start, _last;
     NSTimer *_longTimer;
-    // два пальца
+    // two fingers
     NSTimeInterval _twoStart;
     CGPoint _twoStartC, _lastC;
     BOOL _twoMoved;
-    CGPoint _vel;          // pt/с, сглаженная
+    CGPoint _vel;          // pt/s, smoothed
     NSTimeInterval _lastMoveT;
     CADisplayLink *_inertia;
     CFTimeInterval _inertiaT;
@@ -42,7 +42,7 @@ static const CGFloat kInertiaStop = 15;
     return self;
 }
 
-#pragma mark - отправка
+#pragma mark - sending
 
 - (void)pointer:(IPDPointerAction)a button:(IPDMouseButton)b at:(CGPoint)p {
     CGSize s = _view.bounds.size;
@@ -78,7 +78,7 @@ static const CGFloat kInertiaStop = 15;
 
 static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); }
 
-#pragma mark - касания
+#pragma mark - touches
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches {
     [self stopInertia];
@@ -88,7 +88,7 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
             _state = TMPending;
             _primary = touches.anyObject;
             _start = _last = [self loc:_primary];
-            // курсор сразу прыгает под палец — нажатие пойдёт, когда станет ясно, что это за жест
+            // the cursor jumps under the finger right away — the press is sent once the gesture is clear
             [self pointer:IPDPointerMove button:IPDMouseLeft at:_start];
             _longTimer = [NSTimer scheduledTimerWithTimeInterval:kLongPress target:self
                                                         selector:@selector(longPress) userInfo:nil repeats:NO];
@@ -98,7 +98,7 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
     } else if (_state == TMPending) {
         [self enterTwo];
     } else if (_state == TMTwo && _touches.count > 2) {
-        _state = TMDone; // три и больше пальцев — не наш жест
+        _state = TMDone; // three or more fingers — not our gesture
     }
 }
 
@@ -111,7 +111,7 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
     _twoMoved = NO;
     _vel = CGPointZero;
     _lastMoveT = _twoStart;
-    // колесо крутит то, что под курсором, — ставим курсор между пальцами
+    // the wheel scrolls whatever is under the cursor — put the cursor between the fingers
     [self pointer:IPDPointerMove button:IPDMouseLeft at:_twoStartC];
 }
 
@@ -180,7 +180,7 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
         _state = _touches.count ? TMDone : TMIdle;
         break;
     case TMTwo:
-        if (_touches.count) { _lastC = [self centroid]; break; } // один палец ушёл — без скачка
+        if (_touches.count) { _lastC = [self centroid]; break; } // one finger lifted — avoid a jump
         if (!cancelled) {
             NSTimeInterval now = CACurrentMediaTime();
             if (!_twoMoved && now - _twoStart < kTwoTapMax) {
@@ -199,7 +199,7 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
     if (!_touches.count) _primary = nil;
 }
 
-#pragma mark - инерция прокрутки
+#pragma mark - scroll inertia
 
 - (void)startInertia {
     _inertia = [CADisplayLink displayLinkWithTarget:self selector:@selector(inertiaTick:)];
@@ -210,7 +210,7 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
 - (void)inertiaTick:(CADisplayLink *)link {
     CFTimeInterval now = CACurrentMediaTime(), dt = now - _inertiaT;
     _inertiaT = now;
-    CGFloat k = exp(-4.0 * dt); // затухание примерно как у трекпада
+    CGFloat k = exp(-4.0 * dt); // decay roughly like a trackpad
     _vel.x *= k; _vel.y *= k;
     if (hypot(_vel.x, _vel.y) < kInertiaStop) { [self stopInertia]; return; }
     [self scrollBy:CGPointMake(_vel.x * dt, _vel.y * dt)];

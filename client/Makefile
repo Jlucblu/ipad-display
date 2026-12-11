@@ -12,7 +12,7 @@ ios: $(BUILD)/IPadDisplay.ipa
 
 ICON_STAMP := $(BUILD)/ios/.icons
 
-# иконки рисуются скриптом (вектор → PNG каждого размера)
+# icons are drawn by a script (vector → PNG for every size)
 $(ICON_STAMP): ios/icon/make_icon.swift
 	@mkdir -p $(APP)
 	xcrun swift ios/icon/make_icon.swift $(APP)
@@ -27,12 +27,18 @@ $(APP)/Info.plist: ios/Info.plist
 	@mkdir -p $(APP)
 	plutil -convert binary1 -o $@ $<
 
-$(BUILD)/IPadDisplay.ipa: $(APP)/IPadDisplay $(APP)/Info.plist $(ICON_STAMP)
-	@if command -v ldid >/dev/null; then ldid -S $(APP)/IPadDisplay; else echo "внимание: ldid не найден, бинарник без фейковой подписи"; fi
+STRINGS := $(APP)/en.lproj/Localizable.strings $(APP)/ru.lproj/Localizable.strings
+
+$(APP)/%.lproj/Localizable.strings: ios/%.lproj/Localizable.strings
+	@mkdir -p $(dir $@)
+	plutil -convert binary1 -o $@ $<
+
+$(BUILD)/IPadDisplay.ipa: $(APP)/IPadDisplay $(APP)/Info.plist $(ICON_STAMP) $(STRINGS)
+	@if command -v ldid >/dev/null; then ldid -S $(APP)/IPadDisplay; else echo "warning: ldid not found, binary is not fake-signed"; fi
 	rm -rf $(APP)/IPadDisplay.dSYM
 	cd $(BUILD)/ios && rm -f ../IPadDisplay.ipa && zip -qr ../IPadDisplay.ipa Payload
 
-# --- тестовый приёмник для Mac ---
+# --- test receiver for the Mac ---
 viewer: $(BUILD)/ipd-viewer
 
 $(BUILD)/ipd-viewer: macos-viewer/main.m $(DEPS)

@@ -8,8 +8,8 @@ use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Очередь кадров между кодером и сокетом. Маленькая намеренно: если сеть не успевает,
-/// лучше выбросить кадры и запросить ключевой, чем копить задержку.
+/// Frame queue between the encoder and the socket. Deliberately small: if the link falls behind,
+/// it is better to drop frames and request a keyframe than to accumulate latency.
 const QUEUE_DEPTH: usize = 3;
 
 #[derive(Default)]
@@ -24,22 +24,28 @@ struct Stats {
 }
 
 impl Stats {
-    fn report(&mut self) -> String {
+    /// Returns the line for the host log (English) and for the client overlay (in its language).
+    fn report(&mut self, client_ru: bool) -> (String, String) {
         fn avg(v: &[u64]) -> f64 {
             if v.is_empty() { 0.0 } else { v.iter().sum::<u64>() as f64 / v.len() as f64 / 1000.0 }
         }
         self.latency.sort_unstable();
         let p95 = self.latency.get(self.latency.len() * 95 / 100).copied().unwrap_or(0) as f64 / 1000.0;
-        let s = format!(
-            "{} fps  {:.1} Мбит/с  задержка {:.1} мс (p95 {:.1})  захват+кодер {:.1} мс  rtt {:.1} мс  пропущено {}",
+        let (fps, mbps, lat, enc, rtt, dropped) = (
             self.frames,
             self.bytes as f64 * 8.0 / 1e6,
             avg(&self.latency),
-            p95,
             avg(&self.encode),
             self.rtt_us as f64 / 1000.0,
-            self.dropped
+            self.dropped,
         );
+        let ru = format!(
+            "{fps} fps  {mbps:.1} Мбит/с  задержка {lat:.1} мс (p95 {p95:.1})  захват+кодер {enc:.1} мс  rtt {rtt:.1} мс  пропущено {dropped}"
+        );
+        let en = format!(
+            "{fps} fps  {mbps:.1} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
+        );
+        let s = (en.clone(), if client_ru { ru } else { en });
         self.latency.clear();
         self.encode.clear();
         self.frames = 0;
@@ -57,19 +63,26 @@ pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams) -> R
 
     let (ty, payload) = read_msg(&mut *reader)?;
     if ty != c2h::HELLO {
-        bail!("ожидался HELLO, получен {ty:#x}");
+        bail!("expected HELLO, got {ty:#x}");
     }
     let hello = Hello::parse(&payload)?;
-    eprintln!("клиент: протокол v{}, экран {}x{}, до {} fps", hello.version, hello.width, hello.height, hello.max_fps);
+    eprintln!(
+        "client: protocol v{}, screen {}x{}, up to {} fps, language {}",
+        hello.version,
+        hello.width,
+        hello.height,
+        hello.max_fps,
+        if hello.russian { "ru" } else { "en" }
+    );
     if hello.version != VERSION {
-        bail!("несовместимая версия протокола {} (нужна {VERSION})", hello.version);
+        bail!("incompatible protocol version {} (need {VERSION})", hello.version);
     }
     let params = StreamParams { fps: base.fps.min(hello.max_fps.max(1) as u32), ..*base };
 
     let (tx, rx) = sync_channel(QUEUE_DEPTH);
     let sink = Arc::new(Sink::new(tx));
     let stream: Arc<dyn Stream> = Arc::from(display.start_stream(&params, sink.clone())?);
-    eprintln!("поток: {}x{} @ {} fps, {} кбит/с", params.width, params.height, params.fps, params.bitrate_kbps);
+    eprintln!("stream: {}x{} @ {} fps, {} kbit/s", params.width, params.height, params.fps, params.bitrate_kbps);
 
     let alive = Arc::new(AtomicBool::new(true));
     let stats = Arc::new(Mutex::new(Stats::default()));
@@ -82,11 +95,11 @@ pub fn run(conn: Box<dyn Conn>, display: &dyn Display, base: &StreamParams) -> R
         })
     };
 
-    let res = writer_loop(&mut *writer, rx, &sink, &*stream, &stats, &alive, &params);
+    let res = writer_loop(&mut *writer, rx, &sink, &*stream, &stats, &alive, &params, hello.russian);
     alive.store(false, Ordering::SeqCst);
     writer.shutdown_conn();
-    let rres = rd.join().unwrap_or_else(|_| bail!("поток чтения упал"));
-    drop(stream); // останавливает захват и кодер
+    let rres = rd.join().unwrap_or_else(|_| bail!("reader thread panicked"));
+    drop(stream); // stops capture and the encoder
     res.and(rres)
 }
 
@@ -98,6 +111,7 @@ fn writer_loop(
     stats: &Mutex<Stats>,
     alive: &AtomicBool,
     p: &StreamParams,
+    client_ru: bool,
 ) -> Result<()> {
     let mut frame_id: u32 = 0;
     let mut waiting_key = true;
@@ -111,15 +125,15 @@ fn writer_loop(
             next_ping = now + 500_000;
         }
         if now >= next_report {
-            let text = stats.lock().unwrap().report();
-            eprintln!("{text}");
+            let (log, text) = stats.lock().unwrap().report(client_ru);
+            eprintln!("{log}");
             write_msg(w, h2c::STATS, &[text.as_bytes()])?;
             next_report = now + 1_000_000;
         }
         let ev = match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(ev) => ev,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => bail!("кодер остановился"),
+            Err(RecvTimeoutError::Disconnected) => bail!("encoder stopped"),
         };
         match ev {
             Event::Config { sps, pps } => {
@@ -138,7 +152,7 @@ fn writer_loop(
             }
             Event::Frame { data, capture_us, keyframe } => {
                 if sink.overflow.swap(false, Ordering::SeqCst) {
-                    // кадр выброшен из-за переполнения — поток для декодера испорчен до ключевого
+                    // a frame was dropped on overflow — the stream is broken for the decoder until a keyframe
                     waiting_key = true;
                     stream.request_keyframe();
                     stats.lock().unwrap().dropped += 1;

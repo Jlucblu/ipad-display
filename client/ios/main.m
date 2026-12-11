@@ -86,7 +86,7 @@
 
 @implementation IPDAppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
-    app.idleTimerDisabled = YES; // экран не гаснет, пока работает монитор
+    app.idleTimerDisabled = YES; // keep the screen on while used as a monitor
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [IPDViewController new];
     [self.window makeKeyAndVisible];

@@ -1,4 +1,4 @@
-// Тестовый приёмник на Mac: тот же клиентский код, что и на iPad. Слушает 127.0.0.1:47800.
+// Test receiver for the Mac: the same client code as on the iPad. Listens on 127.0.0.1:47800.
 #import <Cocoa/Cocoa.h>
 #import "IPDClient.h"
 
@@ -68,7 +68,7 @@
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return YES; }
 - (void)ipdClientStatusChanged:(NSString *)status {
-    _window.title = status.length ? [@"ipd-viewer — " stringByAppendingString:status] : @"ipd-viewer — подключено";
+    _window.title = status.length ? [@"ipd-viewer — " stringByAppendingString:status] : @"ipd-viewer — connected";
 }
 - (void)ipdClientStats:(NSString *)stats { _stats.stringValue = stats; }
 @end

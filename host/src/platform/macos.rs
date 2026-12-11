@@ -46,7 +46,7 @@ pub fn create_display(o: &DisplayOptions) -> Result<Box<dyn Display>> {
     let mut info = [0 as c_char; 512];
     let id = unsafe { ipd_mac_display_create(o.width, o.height, o.hidpi as i32, o.refresh, info.as_mut_ptr(), info.len()) };
     if id == 0 {
-        bail!("не удалось создать виртуальный дисплей: {}", cstr(&info));
+        bail!("failed to create the virtual display: {}", cstr(&info));
     }
     Ok(Box::new(MacDisplay { id, info: cstr(&info) }))
 }
@@ -60,7 +60,7 @@ impl Display for MacDisplay {
         };
         if h.is_null() {
             unsafe { drop(Arc::from_raw(ctx as *const Sink)) };
-            bail!("не удалось запустить захват: {}", cstr(&err));
+            bail!("failed to start capture: {}", cstr(&err));
         }
         Ok(Box::new(MacStream { handle: h, ctx, display: self.id }))
     }
@@ -75,7 +75,7 @@ struct MacStream {
     display: u32,
 }
 
-// Функции шима потокобезопасны; ctx живёт до ipd_mac_stream_stop.
+// Shim functions are thread-safe; ctx lives until ipd_mac_stream_stop.
 unsafe impl Send for MacStream {}
 unsafe impl Sync for MacStream {}
 
@@ -104,8 +104,8 @@ impl Stream for MacStream {
 impl Drop for MacStream {
     fn drop(&mut self) {
         unsafe {
-            ipd_mac_release_buttons(); // клиент отвалился посреди перетаскивания — не оставляем кнопку зажатой
-            ipd_mac_stream_stop(self.handle); // после возврата колбэков больше не будет
+            ipd_mac_release_buttons(); // client dropped mid-drag — do not leave a button held down
+            ipd_mac_stream_stop(self.handle); // no more callbacks after this returns
             drop(Arc::from_raw(self.ctx as *const Sink));
         }
     }

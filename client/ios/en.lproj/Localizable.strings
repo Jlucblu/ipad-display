@@ -1,0 +1,3 @@
+/* Keys are the English text; this table exists so iOS knows the app has an English localization. */
+"Waiting for host…" = "Waiting for host…";
+"Port %u is busy: %s" = "Port %u is busy: %s";

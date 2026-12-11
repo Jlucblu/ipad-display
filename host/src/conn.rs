@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::Duration;
 
-/// Двунаправленное соединение с клиентом (TCP или сокет usbmuxd).
+/// Bidirectional connection to the client (TCP or a usbmuxd socket).
 pub trait Conn: Read + Write + Send {
     fn try_clone_conn(&self) -> io::Result<Box<dyn Conn>>;
     fn shutdown_conn(&self);

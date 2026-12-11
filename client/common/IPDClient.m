@@ -45,10 +45,10 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     BOOL _loopback;
     int _fd;
     pthread_mutex_t _sendLock;
-    CMVideoFormatDescriptionRef _fmt; // трогается только потоком чтения
+    CMVideoFormatDescriptionRef _fmt; // touched only by the reader thread
     BOOL _waitKey;
-    int _listenFd;            // под _sendLock
-    BOOL _suspended;          // под _sendLock: приложение в фоне
+    int _listenFd;            // guarded by _sendLock
+    BOOL _suspended;          // guarded by _sendLock: app is in the background
     pthread_cond_t _resumeCond;
 }
 
@@ -119,7 +119,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     a.sin_port = htons(_port);
     a.sin_addr.s_addr = htonl(_loopback ? INADDR_LOOPBACK : INADDR_ANY);
     if (bind(ls, (struct sockaddr *)&a, sizeof a) < 0 || listen(ls, 1) < 0) {
-        [self status:[NSString stringWithFormat:@"Порт %u занят: %s", _port, strerror(errno)]];
+        [self status:[NSString stringWithFormat:NSLocalizedString(@"Port %u is busy: %s", nil), _port, strerror(errno)]];
         close(ls);
         return -1;
     }
@@ -129,7 +129,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
 - (void)suspend {
     pthread_mutex_lock(&_sendLock);
     _suspended = YES;
-    // shutdown будит заблокированные accept/recv в сетевом потоке
+    // shutdown wakes accept/recv blocked in the network thread
     if (_fd >= 0) shutdown(_fd, SHUT_RDWR);
     if (_listenFd >= 0) shutdown(_listenFd, SHUT_RDWR);
     pthread_mutex_unlock(&_sendLock);
@@ -149,8 +149,8 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     return s;
 }
 
-// Внешний цикл пересоздаёт слушающий сокет: после заморозки приложения (блокировка экрана)
-// iOS делает сокеты «мёртвыми», и accept на старом сокете больше никогда не вернёт соединение.
+// The outer loop recreates the listening socket: after the app is suspended (screen lock)
+// iOS marks its sockets defunct, and accept on the old socket never returns a connection again.
 - (void)acceptLoop {
     int one = 1;
     for (;;) {
@@ -164,17 +164,17 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
         _listenFd = ls;
         BOOL suspended = _suspended;
         pthread_mutex_unlock(&_sendLock);
-        if (!suspended) [self status:@"Ожидание хоста…"];
+        if (!suspended) [self status:NSLocalizedString(@"Waiting for host…", nil)];
 
         while (!suspended) {
             int fd = accept(ls, NULL, NULL);
             if (fd < 0) {
                 if (errno == EINTR) continue;
-                break; // сокет закрыт при уходе в фон или испорчен системой — пересоздаём
+                break; // closed on backgrounding or broken by the system — recreate it
             }
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
-            struct timeval tv = {5, 0}; // хост пингует каждые 500 мс; тишина 5 с = обрыв
+            struct timeval tv = {5, 0}; // the host pings every 500 ms; 5 s of silence = dead link
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
             pthread_mutex_lock(&_sendLock);
             suspended = _suspended;
@@ -194,14 +194,14 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
                 [layer flushAndRemoveImage];
                 [self.delegate ipdClientStats:@""];
             });
-            if (!suspended) [self status:@"Ожидание хоста…"];
+            if (!suspended) [self status:NSLocalizedString(@"Waiting for host…", nil)];
         }
 
         pthread_mutex_lock(&_sendLock);
         _listenFd = -1;
         pthread_mutex_unlock(&_sendLock);
         close(ls);
-        if (![self isSuspended]) usleep(200 * 1000); // не крутиться, если сокет сломался сам
+        if (![self isSuspended]) usleep(200 * 1000); // avoid spinning if the socket broke on its own
     }
 }
 
@@ -209,11 +209,13 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     _waitKey = YES;
     if (_fmt) { CFRelease(_fmt); _fmt = NULL; }
 
-    uint8_t hello[7];
+    uint8_t hello[8];
     wr16(hello, IPD_PROTOCOL_VERSION);
     wr16(hello + 2, _screenWidth);
     wr16(hello + 4, _screenHeight);
     hello[6] = _maxFps;
+    // UI language iOS picked for the app: the host sends stats in the same language
+    hello[7] = [NSBundle.mainBundle.preferredLocalizations.firstObject hasPrefix:@"ru"] ? 1 : 0;
     [self send:C2H_HELLO payload:hello length:sizeof hello];
 
     size_t cap = 1 << 20;

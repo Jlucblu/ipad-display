@@ -10,40 +10,41 @@ use conn::Conn;
 use std::time::Duration;
 
 #[derive(Parser, Debug, Clone)]
-#[command(about = "Хост ipad-display: виртуальный монитор, транслируемый на iPad")]
+#[command(about = "ipad-display host: a virtual monitor streamed to an iPad")]
 struct Args {
-    /// Куда подключаться: usb | tcp:HOST:PORT
+    /// Where to connect: usb | tcp:HOST:PORT
     #[arg(long, default_value = "usb")]
     target: String,
-    /// UDID устройства (если подключено несколько)
+    /// Device UDID (if several are connected)
     #[arg(long)]
     udid: Option<String>,
-    /// Порт клиента на устройстве
+    /// Client port on the device
     #[arg(long, default_value_t = protocol::DEFAULT_PORT)]
     port: u16,
-    /// Размер виртуального дисплея в точках
+    /// Virtual display size in points
     #[arg(long, default_value = "1024x768", value_parser = parse_size)]
     display: (u32, u32),
-    /// Без HiDPI (по умолчанию дисплей рендерится в 2x)
+    /// Disable HiDPI (by default the display renders at 2x)
     #[arg(long)]
     no_hidpi: bool,
-    /// Размер кодируемого видео в пикселях. По умолчанию — наибольший размер в пропорциях дисплея,
-    /// который тянет аппаратный декодер H.264 уровня 4.2 (iPad 4 / A6X): 1664x1248 при 60 fps.
+    /// Encoded video size in pixels. Default: the largest size with the display's aspect ratio
+    /// that an H.264 level 4.2 hardware decoder handles (iPad 4 / A6X): 1664x1248 at 60 fps.
     #[arg(long, value_parser = parse_size)]
     encode: Option<(u32, u32)>,
+    /// Frames per second
     #[arg(long, default_value_t = 60)]
     fps: u32,
-    /// Битрейт, кбит/с
+    /// Bitrate, kbit/s
     #[arg(long, default_value_t = 20000)]
     bitrate: u32,
-    /// Показать устройства usbmuxd и выйти
+    /// List usbmuxd devices and exit
     #[arg(long)]
     list: bool,
 }
 
 fn parse_size(s: &str) -> Result<(u32, u32), String> {
-    let (a, b) = s.split_once('x').ok_or("ожидается WxH")?;
-    Ok((a.parse().map_err(|_| "неверная ширина")?, b.parse().map_err(|_| "неверная высота")?))
+    let (a, b) = s.split_once('x').ok_or("expected WxH")?;
+    Ok((a.parse().map_err(|_| "invalid width")?, b.parse().map_err(|_| "invalid height")?))
 }
 
 fn main() -> Result<()> {
@@ -54,11 +55,11 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    // Главный поток отдаётся под run loop платформы (нужен macOS для CGVirtualDisplay),
-    // вся работа идёт в отдельном потоке.
+    // The main thread runs the platform run loop (macOS needs it for CGVirtualDisplay);
+    // all work happens on a separate thread.
     std::thread::spawn(move || {
         if let Err(e) = run(args) {
-            eprintln!("ошибка: {e:#}");
+            eprintln!("error: {e:#}");
             std::process::exit(1);
         }
         std::process::exit(0);
@@ -73,7 +74,7 @@ fn run(args: Args) -> Result<()> {
         hidpi: !args.no_hidpi,
         refresh: args.fps,
     })?;
-    eprintln!("виртуальный дисплей: {}", display.describe());
+    eprintln!("virtual display: {}", display.describe());
 
     let scale = if args.no_hidpi { 1 } else { 2 };
     let (pw, ph) = (args.display.0 * scale, args.display.1 * scale);
@@ -81,7 +82,7 @@ fn run(args: Args) -> Result<()> {
         Some((w, h)) => {
             if !fits_level42(w, h, args.fps) {
                 eprintln!(
-                    "внимание: {w}x{h} @ {} fps больше предела H.264 уровня 4.2 — декодер iPad 4 молча покажет чёрный экран",
+                    "warning: {w}x{h} @ {} fps exceeds H.264 level 4.2 — the iPad 4 decoder will silently show a black screen",
                     args.fps
                 );
             }
@@ -96,15 +97,15 @@ fn run(args: Args) -> Result<()> {
         match connect(&args) {
             Ok(c) => {
                 last_err.clear();
-                eprintln!("клиент подключён");
+                eprintln!("client connected");
                 if let Err(e) = session::run(c, display.as_ref(), &params) {
-                    eprintln!("сессия завершена: {e:#}");
+                    eprintln!("session ended: {e:#}");
                 }
             }
             Err(e) => {
                 let msg = format!("{e:#}");
                 if msg != last_err {
-                    eprintln!("ожидание клиента: {msg}");
+                    eprintln!("waiting for client: {msg}");
                     last_err = msg;
                 }
             }
@@ -113,8 +114,8 @@ fn run(args: Args) -> Result<()> {
     }
 }
 
-/// Пределы H.264 уровня 4.2: не больше 8704 макроблоков (16×16) в кадре и 522 240 в секунду.
-/// Аппаратный декодер A6X (iPad 4) выше этого не декодирует: при 2048x1536 экран просто чернеет.
+/// H.264 level 4.2 limits: at most 8704 macroblocks (16×16) per frame and 522,240 per second.
+/// The A6X hardware decoder (iPad 4) does not go beyond that: at 2048x1536 the screen just turns black.
 const L42_FRAME_MBS: u64 = 8704;
 const L42_MBS_PER_SEC: u64 = 522_240;
 
@@ -127,8 +128,8 @@ fn fits_level42(w: u32, h: u32, fps: u32) -> bool {
     mbs <= L42_FRAME_MBS && mbs * fps as u64 <= L42_MBS_PER_SEC
 }
 
-/// Наибольший размер не больше w×h в тех же пропорциях, кратный 16 по обеим сторонам
-/// (без дробных макроблоков и без искажения пропорций), укладывающийся в уровень 4.2.
+/// The largest size not above w×h with the same aspect ratio, a multiple of 16 on both sides
+/// (no partial macroblocks, no aspect distortion), that fits level 4.2.
 fn fit_level42(w: u32, h: u32, fps: u32) -> (u32, u32) {
     if fits_level42(w, h, fps) {
         return (w, h);
@@ -143,7 +144,7 @@ fn fit_level42(w: u32, h: u32, fps: u32) -> (u32, u32) {
         }
         ew -= 16;
     }
-    (w / 2, h / 2) // пропорции, для которых нет кратного 16 размера: просто вдвое
+    (w / 2, h / 2) // no multiple-of-16 size for this aspect ratio: just halve it
 }
 
 #[cfg(test)]
@@ -154,7 +155,7 @@ mod tests {
     fn ipad4_retina_fits_level42() {
         assert_eq!(fit_level42(2048, 1536, 60), (1664, 1248));
         assert_eq!(fit_level42(1024, 768, 60), (1024, 768));
-        assert!(!fits_level42(2048, 1536, 30)); // кадр сам по себе больше 8704 макроблоков
+        assert!(!fits_level42(2048, 1536, 30)); // the frame alone exceeds 8704 macroblocks
     }
 }
 
@@ -164,6 +165,6 @@ fn connect(args: &Args) -> Result<Box<dyn Conn>> {
     } else if let Some(addr) = args.target.strip_prefix("tcp:") {
         Ok(Box::new(std::net::TcpStream::connect(addr)?))
     } else {
-        bail!("неизвестный --target: {}", args.target)
+        bail!("unknown --target: {}", args.target)
     }
 }

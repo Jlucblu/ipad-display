@@ -1,5 +1,5 @@
-// Общий клиент: слушает TCP-порт, принимает H.264 от хоста и выводит в AVSampleBufferDisplayLayer.
-// Используется приложением для iPad (iOS 10+) и тестовым просмотрщиком на macOS.
+// Shared client: listens on a TCP port, receives H.264 from the host and shows it in an AVSampleBufferDisplayLayer.
+// Used by the iPad app (iOS 10+) and by the macOS test viewer.
 #import <Foundation/Foundation.h>
 #import <AVFoundation/AVFoundation.h>
 
@@ -9,7 +9,7 @@ typedef NS_ENUM(uint8_t, IPDPointerAction) { IPDPointerMove = 0, IPDPointerDown 
 typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, IPDMouseMiddle = 2 };
 
 @protocol IPDClientDelegate <NSObject>
-// Вызываются на главном потоке. Пустой status — подключено, надпись можно скрыть.
+// Called on the main thread. An empty status means connected — the label can be hidden.
 - (void)ipdClientStatusChanged:(NSString *)status;
 - (void)ipdClientStats:(NSString *)stats;
 @end
@@ -22,12 +22,12 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 
 - (instancetype)initWithLayer:(AVSampleBufferDisplayLayer *)layer port:(uint16_t)port loopbackOnly:(BOOL)loopbackOnly;
 - (void)start;
-// Приложение уходит в фон / возвращается: закрыть соединение и порт, затем открыть заново.
-// В фоне iOS всё равно портит сокеты, а хост переподключается сам.
+// App goes to the background / comes back: close the connection and port, then reopen.
+// iOS breaks sockets in the background anyway, and the host reconnects on its own.
 - (void)suspend;
 - (void)resume;
-// События мыши; x, y — доля экрана 0..1. Можно звать с любого потока.
+// Mouse events; x, y are screen fractions 0..1. Safe to call from any thread.
 - (void)sendPointer:(IPDPointerAction)action button:(IPDMouseButton)button x:(float)x y:(float)y;
-// Сдвиг содержимого в долях экрана; dy > 0 — содержимое едет вниз.
+// Content offset in screen fractions; dy > 0 moves content down.
 - (void)sendScrollX:(float)dx y:(float)dy;
 @end
