@@ -54,7 +54,7 @@ matches, tap **Allow** on the iPad and answer `y` in the terminal (or start the 
 After that the pair reconnects without asking. Network traffic is encrypted (X25519 + XChaCha20-Poly1305,
 [Monocypher](https://monocypher.org)); USB stays in the clear.
 
-**Gestures:** tap — click (double tap — double click) · drag — drag · long press or two-finger tap — right click ·
+**Gestures:** tap — click (double tap — double click) · drag — drag · long press — hold the left button · two-finger tap — right click ·
 two-finger pan — scroll · three-finger tap — switch sound between iPad and computer · three-finger hold — menu (computers, keyboard, disconnect) · three-finger swipe — like the trackpad: ←/→ desktops, ↑ Mission Control, ↓ App Exposé.
 
 **Keyboard:** menu → Keyboard. Text is typed as characters; the bar adds Esc, Tab, one-shot Ctrl/⌥/⌘ and arrows.

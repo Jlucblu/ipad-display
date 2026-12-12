@@ -147,11 +147,14 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
     if (self.onThreeFingerHold) self.onThreeFingerHold();
 }
 
+// Holding a finger still holds the left button down (apps that act while the button is held);
+// moving afterwards drags, lifting releases. Right click is the two-finger tap.
 - (void)longPress {
     _longTimer = nil;
     if (_state != TMPending) return;
-    [self click:IPDMouseRight at:_start];
-    _state = TMDone;
+    [self pointer:IPDPointerDown button:IPDMouseLeft at:_start];
+    _last = _start;
+    _state = TMDrag;
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches {

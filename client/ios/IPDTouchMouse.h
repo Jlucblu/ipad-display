@@ -1,6 +1,6 @@
 // Turns touches into mouse events:
 //   tap — left click (double tap — double click), finger drag — drag,
-//   long press — right click, two-finger tap — right click,
+//   long press — hold the left button (until lifted; moving drags), two-finger tap — right click,
 //   two-finger pan — scrolling with inertia, three-finger tap — onThreeFingerTap, three-finger hold — onThreeFingerHold, three-finger swipe — onThreeFingerSwipe.
 #import <UIKit/UIKit.h>
 #import "IPDClient.h"

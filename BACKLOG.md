@@ -3,6 +3,9 @@
 ## Done
 
 ### 2026-12-12
+- **Long press holds the left button** (until the finger lifts; moving drags) for apps that act while the
+  button is held; right click stays on the two-finger tap. Fast double taps read as two touches are
+  now a double click instead of a right click.
 - **Three-finger swipes** like the Mac trackpad: left/right switch desktops and full-screen apps
   (Ctrl+→/←), up opens Mission Control (Ctrl+↑), down App Exposé (Ctrl+↓). Two fixes were needed: shortcuts
   press the modifier keys for real (flag-only Control stuck and turned taps into right clicks), and
