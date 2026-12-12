@@ -395,11 +395,12 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
         dispatch_async(self->_q, ^{
             if (atomic_load(&self->_stopped)) return;
             if (!target) {
-                if (attempts > 1) {
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), self->_q, ^{ [self restartCapture:attempts - 1]; });
-                } else {
-                    fprintf(stderr, "capture: the virtual display did not come back\n");
-                }
+                // While the Mac's screens sleep (idle dimming, lock) ScreenCaptureKit does not list the
+                // virtual display. Keep waiting for it — quickly at first, then once a second — instead
+                // of giving up and leaving a frozen picture after the screens wake.
+                if (attempts == 1) fprintf(stderr, "capture: the virtual display is gone (screens asleep?) — waiting for it\n");
+                int64_t delay = attempts > 1 ? 300 : 1000;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), self->_q, ^{ [self restartCapture:attempts > 1 ? attempts - 1 : 1]; });
                 return;
             }
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];

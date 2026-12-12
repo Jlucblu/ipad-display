@@ -97,6 +97,9 @@
 7. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
 
 ## Known issues
+- Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays
+  to capture" and does not list the virtual display while asleep; the restart gave up after 3 s. It now
+  keeps waiting (once a second) and resumes when the screens wake. To confirm on the device.
 - 2026-12-12 16:48: WindowServer crashed (assert creating a menu-bar IOSurface) right after the host
   re-set the HiDPI mode on a virtual display that briefly reported 1×1 during a reconnect. The mode
   watchdog now ignores tiny transient sizes, acts only on a wrong mode that lasts 2 s, at most every 5 s,
