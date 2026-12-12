@@ -4,7 +4,9 @@
 
 ### 2026-12-12
 - **Three-finger swipes** like the Mac trackpad: left/right switch desktops and full-screen apps
-  (Ctrl+→/←), up opens Mission Control (Ctrl+↑), down App Exposé (Ctrl+↓).
+  (Ctrl+→/←), up opens Mission Control (Ctrl+↑), down App Exposé (Ctrl+↓). Two fixes were needed: shortcuts
+  press the modifier keys for real (flag-only Control stuck and turned taps into right clicks), and
+  arrow/F keys carry the Fn and keypad flags hardware keys have (without them macOS ignores Ctrl+arrow).
 - Fixed: after closing and opening the lid touches landed on the Mac's own screen — CGDisplayBounds in the
   host kept the arrangement from when the iPad display was main. The display's position now comes from
   ScreenCaptureKit once a second.
