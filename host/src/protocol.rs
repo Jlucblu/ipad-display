@@ -23,6 +23,7 @@ pub mod c2h {
     pub const UDP: u8 = 0x15;
     pub const UDP_OFF: u8 = 0x16;
     pub const NACK: u8 = 0x17;
+    pub const LOG: u8 = 0x18;
 }
 
 pub mod h2c {

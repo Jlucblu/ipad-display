@@ -313,6 +313,27 @@ pub fn run(
     res
 }
 
+/// Local time as HH:MM:SS for the log, so moments the user remembers can be found.
+fn wall_clock() -> String {
+    #[repr(C)]
+    struct Tm {
+        sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32,
+        gmtoff: i64, zone: *const std::ffi::c_char,
+    }
+    extern "C" {
+        fn time(t: *mut i64) -> i64;
+        fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
+    }
+    unsafe {
+        let now = time(std::ptr::null_mut());
+        let mut tm: Tm = std::mem::zeroed();
+        if localtime_r(&now, &mut tm).is_null() {
+            return String::new();
+        }
+        format!("{:02}:{:02}:{:02}", tm.hour, tm.min, tm.sec)
+    }
+}
+
 /// What a session needs to move media to UDP.
 struct Media<'a> {
     udp: &'a Mutex<Option<UdpTx>>,
@@ -376,6 +397,7 @@ fn writer_loop(
             next_ping = now + PING_INTERVAL_US;
         }
         if now >= next_report {
+            let clock = wall_clock();
             let (log, text, window) = {
                 let mut s = stats.lock().unwrap();
                 s.target_kbps = rate.cur;
@@ -396,7 +418,7 @@ fn writer_loop(
             if let Some(kbps) = rate.update(window) {
                 stream.set_bitrate(kbps);
             }
-            eprintln!("{log}");
+            eprintln!("{clock} {log}");
             send(
                     w, h2c::STATS, &[text.as_bytes()])?;
             next_report = now + 1_000_000;
@@ -564,6 +586,7 @@ fn reader_loop(
                     u.resend(frame, &idx)?;
                 }
             }
+            c2h::LOG => eprintln!("iPad: {}", String::from_utf8_lossy(&p)),
             c2h::KEY_TEXT => {
                 if let Ok(text) = std::str::from_utf8(&p) {
                     stream.key_text(text);

@@ -15,7 +15,7 @@
 #define IPD_PROTOCOL_VERSION 2
 enum {
     C2H_HELLO = 0x01, C2H_FRAME_SHOWN = 0x02, C2H_PONG = 0x03, C2H_KEYFRAME_REQ = 0x04, C2H_POINTER = 0x05, C2H_SCROLL = 0x06, C2H_AUDIO_MODE = 0x07, C2H_KEY_TEXT = 0x08, C2H_KEY = 0x09,
-    C2H_SEC_HELLO = 0x10, C2H_SEC_NONCE = 0x11, C2H_SEC_CONFIRM = 0x12, C2H_IDENTITY = 0x13, C2H_BUSY = 0x14, C2H_UDP = 0x15, C2H_UDP_OFF = 0x16, C2H_NACK = 0x17,
+    C2H_SEC_HELLO = 0x10, C2H_SEC_NONCE = 0x11, C2H_SEC_CONFIRM = 0x12, C2H_IDENTITY = 0x13, C2H_BUSY = 0x14, C2H_UDP = 0x15, C2H_UDP_OFF = 0x16, C2H_NACK = 0x17, C2H_LOG = 0x18,
     H2C_CONFIG = 0x81, H2C_FRAME = 0x82, H2C_PING = 0x83, H2C_STATS = 0x84, H2C_AUDIO_CONFIG = 0x85, H2C_AUDIO = 0x86, H2C_AUDIO_STATE = 0x87,
     H2C_SEC_HELLO = 0x90, H2C_SEC_NONCE = 0x91, H2C_SEC_CONFIRM = 0x92, H2C_IDENTITY = 0x93, H2C_BUSY = 0x88, H2C_UDP_READY = 0x89,
 };
@@ -122,6 +122,17 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
         writeFully(_fd, buf, body + 4);
     }
     pthread_mutex_unlock(&_lock);
+}
+
+// NSLog, and the same line to the host's log (visible even over Wi-Fi without a cable).
+- (void)remoteLog:(NSString *)format, ... {
+    va_list ap;
+    va_start(ap, format);
+    NSString *line = [[NSString alloc] initWithFormat:format arguments:ap];
+    va_end(ap);
+    NSLog(@"ipd: %@", line);
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    [self send:C2H_LOG payload:d.bytes length:MIN(d.length, (NSUInteger)100)];
 }
 
 - (void)sendPointer:(IPDPointerAction)action button:(IPDMouseButton)button x:(float)x y:(float)y {
@@ -775,7 +786,8 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
     uint8_t dg[2048];
     BOOL haveNext = NO, haveAudio = NO, anything = NO;
     uint32_t next = 0, lastAudio = 0;
-    double nextSince = nowSec();
+    double nextSince = nowSec(), lastDelivered = nowSec(), lastResync = 0;
+    uint32_t videoSeen = 0; // video datagrams since the last frame went to the screen
 
     while (!_udpStop) {
         ssize_t n = recv(fd, dg, sizeof dg, 0);
@@ -790,6 +802,7 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
                     if (_audioEnabled) [_audio push:b + 5 length:bl - 5];
                 }
             } else if ((b[0] == 1 && bl > 14) || (b[0] == 2 && bl > 16)) {
+                videoSeen++;
                 uint32_t id = rd32(b + 1), length = rd32(b + 10);
                 uint16_t idx = rd16(b + 5), count = rd16(b + 7);
                 uint8_t flags = b[9];
@@ -824,7 +837,7 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
             // the host may need seconds to set up capture: count from its UDP_READY, not from HELLO
             double ready = _udpReadyAt;
             if (ready > 0 && t - ready > 2.0) { // nothing ever arrived (firewall?): back to TCP
-                NSLog(@"ipd: no UDP from the host — media back over TCP, retrying in 15 s");
+                [self remoteLog:@"no UDP from the host — back to TCP, retrying in 15 s"];
                 _udpMedia = NO;
                 _udpRetryAt = t + 15;
                 [self send:C2H_UDP_OFF payload:NULL length:0];
@@ -852,7 +865,23 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
             next = best->frameId + 1;
             haveNext = YES;
             nextSince = t;
+            lastDelivered = t;
+            videoSeen = 0;
             slotFree(best);
+        }
+
+        // watchdog: video keeps arriving but nothing reached the screen for a second — whatever
+        // tangled the reassembly, start over from the next keyframe
+        if (videoSeen > 30 && t - lastDelivered > 1.0 && t - lastResync > 1.0) {
+            int used = 0;
+            for (int i = 0; i < UDP_SLOTS; i++) if (slots[i].used) used++;
+            [self remoteLog:@"UDP: %u datagrams but no frame shown for %.1f s (next %u, %d slots) — resync", videoSeen, t - lastDelivered, next, used];
+            for (int i = 0; i < UDP_SLOTS; i++) slotFree(&slots[i]);
+            haveNext = NO;
+            _waitKey = YES;
+            [self send:C2H_KEYFRAME_REQ payload:NULL length:0];
+            lastResync = t;
+            videoSeen = 0;
         }
 
         // ask for missing chunks; give up on a frame that is too late
@@ -870,7 +899,7 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
         if (haveNext && newer && t - nextSince > kGiveUpAfter) {
             IPDUdpFrame *s = &slots[next % UDP_SLOTS];
             if (s->used && s->frameId == next) slotFree(s);
-            NSLog(@"ipd: UDP frame %u lost — waiting for a keyframe", next);
+            [self remoteLog:@"UDP frame %u lost — waiting for a keyframe", next];
             _waitKey = YES; // handleFrame asks for a keyframe and skips until one arrives
             next++;
             nextSince = t;
@@ -909,7 +938,7 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
     size_t len = n - 5;
 
     if (_layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
-        NSLog(@"ipd: layer failed: %@", _layer.error);
+        [self remoteLog:@"display layer failed: %@", _layer.error.localizedDescription];
         [_layer flush];
         _waitKey = YES;
     }
