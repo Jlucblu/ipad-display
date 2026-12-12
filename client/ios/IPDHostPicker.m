@@ -103,9 +103,10 @@
     [_table reloadData];
     BOOL autoPick = !self.connected && self.autoConnectName && [s.name isEqualToString:self.autoConnectName];
     if (s == _pending || autoPick) {
+        BOOL byUser = s == _pending;
         _pending = nil;
         if (autoPick) self.autoConnectName = nil; // once
-        if (self.onConnect) self.onConnect(s.hostName, (uint16_t)s.port, s.name);
+        if (self.onConnect) self.onConnect(s.hostName, (uint16_t)s.port, s.name, byUser);
     }
 }
 
@@ -167,7 +168,7 @@
     NSNetService *s = _services[ip.row];
     self.message = [NSString stringWithFormat:NSLocalizedString(@"Connecting to %@…", nil), s.name];
     if (s.hostName && s.port > 0) {
-        if (self.onConnect) self.onConnect(s.hostName, (uint16_t)s.port, s.name);
+        if (self.onConnect) self.onConnect(s.hostName, (uint16_t)s.port, s.name, YES);
     } else {
         _pending = s;
         s.delegate = self;

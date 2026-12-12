@@ -58,7 +58,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 
     _picker = [[IPDHostPicker alloc] initWithFrame:CGRectMake(0, 0, 560, 440)];
     _picker.autoConnectName = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
-    _picker.onConnect = ^(NSString *host, uint16_t port, NSString *name) { [weakSelf connectTo:host port:port name:name]; };
+    _picker.onConnect = ^(NSString *host, uint16_t port, NSString *name, BOOL byUser) { [weakSelf connectTo:host port:port name:name byUser:byUser]; };
     _picker.onDisconnect = ^{ [weakSelf disconnect]; };
     [self.view addSubview:_picker];
     [_picker startBrowsing];
@@ -108,10 +108,17 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     [self.view bringSubviewToFront:_picker];
 }
 
-- (void)connectTo:(NSString *)host port:(uint16_t)port name:(NSString *)name {
+- (void)connectTo:(NSString *)host port:(uint16_t)port name:(NSString *)name byUser:(BOOL)byUser {
+    if (!byUser) {
+        // automatic return to the last computer: give the cable a moment to reconnect first
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (!self->_client.connected) [self->_client connectToHost:host port:port byUser:NO];
+        });
+        return;
+    }
     [NSUserDefaults.standardUserDefaults setObject:name forKey:kLastHostKey];
     _picker.message = [NSString stringWithFormat:NSLocalizedString(@"Connecting to %@…", nil), name];
-    [_client connectToHost:host port:port];
+    [_client connectToHost:host port:port byUser:YES];
 }
 
 - (void)disconnect {

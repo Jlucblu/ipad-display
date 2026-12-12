@@ -21,7 +21,7 @@ use anyhow::{bail, Result};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// Frame queue between the encoder and the socket. Deliberately small: if the link falls behind,
@@ -239,10 +239,11 @@ pub fn run(
             return Err(e);
         }
     };
-    let display = hub.take_display(make_display)?;
+    let pipe = hub.take_pipeline(&params, make_display)?;
     let (tx, rx) = sync_channel(QUEUE_DEPTH);
-    let sink = Arc::new(Sink::new(tx));
-    let stream: Box<dyn Stream> = display.start_stream(&params, sink.clone())?;
+    pipe.sink.attach(tx);
+    pipe.stream.request_keyframe(); // a reused pipeline re-sends its last image as a keyframe
+    let (sink, stream): (&Sink, &dyn Stream) = (&pipe.sink, &*pipe.stream);
     eprintln!("stream: {}x{} @ {} fps, {} kbit/s", params.width, params.height, params.fps, params.bitrate_kbps);
 
     let (atx, arx) = sync_channel::<AudioPacket>(AUDIO_QUEUE_DEPTH);
@@ -256,7 +257,7 @@ pub fn run(
     let stats = Mutex::new(Stats { link: if link == Link::Usb { "USB" } else { "Wi-Fi" }, ..Default::default() });
     let res = std::thread::scope(|sc| {
         let rd = sc.spawn(|| {
-            let r = reader_loop(&mut link_rx, &*stream, &stats, &audio, &writer);
+            let r = reader_loop(&mut link_rx, stream, &stats, &audio, &writer);
             alive.store(false, Ordering::SeqCst);
             r
         });
@@ -265,7 +266,7 @@ pub fn run(
             alive.store(false, Ordering::SeqCst);
             r
         });
-        let res = writer_loop(&writer, rx, &sink, &*stream, &stats, &alive, &params, hello.russian);
+        let res = writer_loop(&writer, rx, sink, stream, &stats, &alive, &params, hello.russian);
         alive.store(false, Ordering::SeqCst);
         writer.lock().unwrap().conn.shutdown_conn();
         let rres = rd.join().unwrap_or_else(|_| bail!("reader thread panicked"));
@@ -273,8 +274,7 @@ pub fn run(
         res.and(rres).and(ares)
     });
     *audio.capture.lock().unwrap() = None; // stop audio first: it unmutes the computer
-    drop(stream); // stops capture and the encoder
-    hub.return_display(display); // kept briefly so a reconnect is quick
+    hub.return_pipeline(pipe); // kept briefly so a reconnect is quick
     res
 }
 

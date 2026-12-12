@@ -218,7 +218,7 @@ static void tuneSocket(int fd) {
             }
             if ([self isSuspended]) { close(fd); break; }
             tuneSocket(fd);
-            [NSThread detachNewThreadWithBlock:^{ [self handleConnection:fd outgoing:NO]; }];
+            [NSThread detachNewThreadWithBlock:^{ [self handleConnection:fd outgoing:NO byUser:NO]; }];
         }
 
         pthread_mutex_lock(&_lock);
@@ -229,7 +229,7 @@ static void tuneSocket(int fd) {
     }
 }
 
-- (void)connectToHost:(NSString *)host port:(uint16_t)port {
+- (void)connectToHost:(NSString *)host port:(uint16_t)port byUser:(BOOL)byUser {
     [NSThread detachNewThreadWithBlock:^{
         struct addrinfo hints = {0}, *res = NULL;
         hints.ai_socktype = SOCK_STREAM;
@@ -245,11 +245,11 @@ static void tuneSocket(int fd) {
             freeaddrinfo(res);
         }
         if (fd < 0) {
-            [self failed:[NSString stringWithFormat:NSLocalizedString(@"Could not reach %@.", nil), host]];
+            if (byUser) [self failed:[NSString stringWithFormat:NSLocalizedString(@"Could not reach %@.", nil), host]];
             return;
         }
         tuneSocket(fd);
-        [self handleConnection:fd outgoing:YES];
+        [self handleConnection:fd outgoing:YES byUser:byUser];
     }];
 }
 
@@ -316,7 +316,7 @@ static BOOL isLoopbackPeer(int fd) {
     return inTime && accepted;
 }
 
-- (void)handleConnection:(int)fd outgoing:(BOOL)outgoing {
+- (void)handleConnection:(int)fd outgoing:(BOOL)outgoing byUser:(BOOL)byUser {
     BOOL usb = !outgoing && isLoopbackPeer(fd);
     IPDCipher tx, rx;
     memset(&tx, 0, sizeof tx); memset(&rx, 0, sizeof rx);
@@ -353,7 +353,9 @@ static BOOL isLoopbackPeer(int fd) {
         }
     } else {
         if (![self handshake:fd tx:&tx rx:&rx hostKey:hostKey hostName:&hostName]) { close(fd); return; }
-        if (!outgoing && self.connected) { NSLog(@"ipd: refused a knock while busy"); close(fd); return; }
+        // only a computer picked in the menu replaces a running session; a knock or an automatic
+        // return to the last computer does not (the cable may have just taken over)
+        if (!byUser && self.connected) { NSLog(@"ipd: not replacing the running session"); close(fd); return; }
     }
 
     // take over: end the current session (if any) and wait until it has cleaned up

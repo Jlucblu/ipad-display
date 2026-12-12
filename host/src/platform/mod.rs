@@ -1,7 +1,7 @@
 //! Platform adapters: virtual display, capture + hardware H.264 encoding, input.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct DisplayOptions {
     /// size in points
@@ -11,7 +11,7 @@ pub struct DisplayOptions {
     pub refresh: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamParams {
     pub width: u32,
     pub height: u32,
@@ -53,26 +53,40 @@ pub trait AudioCapture: Send + Sync {
     fn set_local_muted(&self, muted: bool);
 }
 
-/// Where the adapter puts encoded frames.
+/// Where the adapter puts encoded frames. A capture pipeline outlives sessions for a few seconds,
+/// so the session's queue is attached and detached; with nothing attached frames are dropped.
 pub struct Sink {
-    tx: SyncSender<Event>,
+    tx: Mutex<Option<SyncSender<Event>>>,
     /// set when a frame had to be dropped
     pub overflow: AtomicBool,
 }
 
 impl Sink {
-    pub fn new(tx: SyncSender<Event>) -> Self {
-        Sink { tx, overflow: AtomicBool::new(false) }
+    pub fn new() -> Self {
+        Sink { tx: Mutex::new(None), overflow: AtomicBool::new(false) }
+    }
+    pub fn attach(&self, tx: SyncSender<Event>) {
+        self.overflow.store(false, Ordering::SeqCst);
+        *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    }
+    pub fn detach(&self) {
+        *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     #[allow(dead_code)]
     pub fn push_frame(&self, ev: Event) {
-        if self.tx.try_send(ev).is_err() {
-            self.overflow.store(true, Ordering::SeqCst);
+        let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = guard.as_ref() {
+            if tx.try_send(ev).is_err() {
+                self.overflow.store(true, Ordering::SeqCst);
+            }
         }
     }
     #[allow(dead_code)]
     pub fn push_config(&self, ev: Event) {
-        let _ = self.tx.send(ev);
+        let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(tx) = tx {
+            let _ = tx.send(ev);
+        }
     }
 }
 

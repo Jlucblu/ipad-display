@@ -8,8 +8,12 @@
   a device reconnecting replaces its own previous session.
 - **Host picker on the iPad:** computers found over Bonjour (`_ipd-host._tcp`), marked paired / new;
   automatic return to the last computer; three-finger hold opens it during a session, with "Disconnect".
-- **Virtual display only while needed:** created once a client is accepted, kept 10 s after it leaves
-  (quick reconnects), then removed. The host waits until macOS has really applied the HiDPI mode.
+- **Virtual display only while needed:** created once a client is accepted; the whole capture pipeline
+  (display, capture, encoder) is kept 10 s after a session, so reconnects take 1–2 s and re-send the last
+  image as a keyframe (a fresh capture of a static screen delivers nothing). The host waits until macOS
+  has really applied the HiDPI mode.
+- Fixed a USB/Wi-Fi ping-pong: Wi-Fi never replaces a USB session; the iPad returns to its last computer
+  only after 3 s without a session and never replaces a running one unless the user picks a computer.
 - **Connection type** (USB / Wi-Fi) at the start of the stats line.
 - Fixed: announcing the host's own name over mDNS made macOS rename the computer (`…-2`); the host now
   registers only the service through the system responder.

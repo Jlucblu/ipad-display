@@ -1,14 +1,25 @@
 //! One session at a time (there is one virtual display): USB takes over from Wi-Fi,
 //! anything else that arrives while a session runs is told the computer is busy.
 use crate::conn::Conn;
-use crate::platform::Display;
+use crate::platform::{Display, Sink, Stream, StreamParams};
+use std::sync::Arc;
 use anyhow::{bail, Result};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// How long the virtual display outlives a session: reconnecting, switching between Wi-Fi and the
-/// cable or unlocking the iPad then reuses it instead of waiting seconds for a new one.
+/// How long the capture pipeline (virtual display, capture, encoder) outlives a session: reconnecting,
+/// switching between Wi-Fi and the cable or unlocking the iPad then reuses it instead of waiting
+/// seconds for a new one. Reusing the whole pipeline matters: on a static screen a new capture of an
+/// existing display delivers no frame at all, while the running encoder can re-send its last image.
 const DISPLAY_LINGER: Duration = Duration::from_secs(10);
+
+/// Display + capture + encoder. Field order is drop order: capture stops before the display goes.
+pub struct Pipeline {
+    pub stream: Box<dyn Stream>,
+    pub sink: Arc<Sink>,
+    pub display: Box<dyn Display>,
+    pub params: StreamParams,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Link {
@@ -25,8 +36,8 @@ struct Active {
 pub struct Hub {
     display: Mutex<()>,
     active: Mutex<Option<Active>>,
-    /// a display from the last session, kept for a short while
-    spare: Mutex<Option<(Box<dyn Display>, Instant)>>,
+    /// the pipeline of the last session, kept for a short while
+    spare: Mutex<Option<(Pipeline, Instant)>>,
 }
 
 /// Held for the lifetime of a session; dropping it frees the display for the next one.
@@ -46,27 +57,42 @@ impl Hub {
         Hub { display: Mutex::new(()), active: Mutex::new(None), spare: Mutex::new(None) }
     }
 
-    /// The kept display if there is one, otherwise a new one.
-    pub fn take_display(&self, make: &dyn Fn() -> Result<Box<dyn Display>>) -> Result<Box<dyn Display>> {
-        if let Some((d, _)) = self.spare.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            eprintln!("reusing the virtual display");
-            return Ok(d);
-        }
-        let d = make()?;
-        eprintln!("virtual display: {}", d.describe());
-        Ok(d)
+    /// The kept pipeline if its parameters match, otherwise a new one (reusing the display if any).
+    pub fn take_pipeline(&self, params: &StreamParams, make: &dyn Fn() -> Result<Box<dyn Display>>) -> Result<Pipeline> {
+        let spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let display = match spare {
+            Some((p, _)) if p.params == *params => {
+                eprintln!("reusing the capture pipeline");
+                p.stream.set_bitrate(params.bitrate_kbps); // the last session may have lowered it
+                return Ok(p);
+            }
+            Some((p, _)) => {
+                let Pipeline { stream, display, .. } = p;
+                drop(stream);
+                display
+            }
+            None => {
+                let d = make()?;
+                eprintln!("virtual display: {}", d.describe());
+                d
+            }
+        };
+        let sink = Arc::new(Sink::new());
+        let stream = display.start_stream(params, sink.clone())?;
+        Ok(Pipeline { stream, sink, display, params: *params })
     }
 
-    /// Keeps a session's display for DISPLAY_LINGER.
-    pub fn return_display(&self, d: Box<dyn Display>) {
-        *self.spare.lock().unwrap_or_else(|e| e.into_inner()) = Some((d, Instant::now()));
+    /// Keeps a session's pipeline for DISPLAY_LINGER.
+    pub fn return_pipeline(&self, p: Pipeline) {
+        p.sink.detach();
+        *self.spare.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, Instant::now()));
     }
 
     /// Removes the kept display once it has waited long enough; call periodically.
     pub fn expire_display(&self) {
         let mut spare = self.spare.lock().unwrap_or_else(|e| e.into_inner());
         if spare.as_ref().is_some_and(|(_, since)| since.elapsed() >= DISPLAY_LINGER) {
-            *spare = None; // dropping it removes the display; windows move back to the other screens
+            *spare = None; // stops capture, removes the display; windows move back to the other screens
             eprintln!("virtual display removed");
         }
     }
@@ -82,7 +108,8 @@ impl Hub {
                 if link == Link::Usb && cur.link == Link::Net {
                     eprintln!("USB connected: ending the Wi-Fi session");
                     cur.cancel.shutdown_conn();
-                } else if same_device {
+                } else if same_device && link == cur.link {
+                    // the cable always wins: Wi-Fi never replaces a USB session, not even its own
                     eprintln!("the same device reconnected: replacing its previous session");
                     cur.cancel.shutdown_conn();
                 } else {

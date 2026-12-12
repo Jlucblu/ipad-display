@@ -224,11 +224,10 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
         if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, 0, &sps, &spsLen, &count, &nalHdr) == noErr &&
             CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, 1, &pps, &ppsLen, NULL, NULL) == noErr) {
             NSData *ns = [NSData dataWithBytes:sps length:spsLen], *np = [NSData dataWithBytes:pps length:ppsLen];
-            if (![ns isEqualToData:s->_lastSps] || ![np isEqualToData:s->_lastPps]) {
-                s->_lastSps = ns;
-                s->_lastPps = np;
-                s->_cfgcb(s->_ctx, sps, spsLen, pps, ppsLen);
-            }
+            // with every keyframe: a client that joined a running pipeline needs them too
+            s->_lastSps = ns;
+            s->_lastPps = np;
+            s->_cfgcb(s->_ctx, sps, spsLen, pps, ppsLen);
         }
     }
 
