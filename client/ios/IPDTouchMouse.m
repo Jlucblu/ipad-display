@@ -104,7 +104,10 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
     } else if (_state == TMPending) {
         [self enterTwo];
     } else if (_state == TMTwo && _touches.count > 2) {
-        if (_touches.count == 3 && !_twoMoved) [self enterThree];
+        // fingers never land together: a third one soon after the second makes it a three-finger
+        // gesture even if the two have started to scroll a little
+        BOOL soon = CACurrentMediaTime() - _twoStart < 0.3;
+        if (_touches.count == 3 && (!_twoMoved || soon)) [self enterThree];
         else _state = TMDone; // more fingers, or the two were already scrolling
     } else if (_state == TMThree && _touches.count > 3) {
         _state = TMDone; // four or more fingers — not our gesture

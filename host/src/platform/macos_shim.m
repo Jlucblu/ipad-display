@@ -582,6 +582,7 @@ static void ipd_post_mouse(CGEventType t, CGPoint p, int button, int64_t clicks)
     CGWarpMouseCursorPosition(p);
     CGEventRef e = CGEventCreateMouseEvent(ipd_source(), t, p, ipd_cg_button(button));
     if (!e) return;
+    CGEventSetFlags(e, 0); // a click is a plain click, whatever modifier state the source holds
     if (clicks > 0) CGEventSetIntegerValueField(e, kCGMouseEventClickState, clicks);
     CGEventPost(kCGHIDEventTap, e);
     CFRelease(e);
@@ -815,25 +816,34 @@ int ipd_mac_bonjour_register(const char *name, const char *type, uint16_t port, 
 
 // ---------- keyboard ----------
 
-static CGEventFlags ipd_flags(int mods) {
-    CGEventFlags f = 0;
-    if (mods & 1) f |= kCGEventFlagMaskControl;
-    if (mods & 2) f |= kCGEventFlagMaskShift;
-    if (mods & 4) f |= kCGEventFlagMaskAlternate;
-    if (mods & 8) f |= kCGEventFlagMaskCommand;
-    return f;
+
+static void ipd_post_key(uint16_t keycode, bool down, CGEventFlags flags) {
+    CGEventRef e = CGEventCreateKeyboardEvent(ipd_source(), keycode, down);
+    if (!e) return;
+    CGEventSetFlags(e, flags);
+    CGEventPost(kCGHIDEventTap, e);
+    CFRelease(e);
 }
 
-// A key press with modifiers (Cmd+C etc.). Flags are set on the events themselves, so no modifier
-// can get stuck down.
+// A key press with modifiers (Cmd+C, Ctrl+→…), typed like a person would: modifier keys down, the key,
+// modifiers up. Only flagging the key event made the event source remember Control as held, and every
+// later click became a Control-click (a right click).
 void ipd_mac_key(uint16_t keycode, int mods) {
-    for (int down = 1; down >= 0; down--) {
-        CGEventRef e = CGEventCreateKeyboardEvent(ipd_source(), keycode, down);
-        if (!e) return;
-        CGEventSetFlags(e, ipd_flags(mods));
-        CGEventPost(kCGHIDEventTap, e);
-        CFRelease(e);
-    }
+    static const struct { int bit; uint16_t code; CGEventFlags flag; } M[] = {
+        {1, 59, kCGEventFlagMaskControl}, {2, 56, kCGEventFlagMaskShift},
+        {4, 58, kCGEventFlagMaskAlternate}, {8, 55, kCGEventFlagMaskCommand},
+    };
+    CGEventFlags flags = 0;
+    for (int i = 0; i < 4; i++) if (mods & M[i].bit) { flags |= M[i].flag; ipd_post_key(M[i].code, true, flags); }
+    ipd_post_key(keycode, true, flags);
+    ipd_post_key(keycode, false, flags);
+    for (int i = 3; i >= 0; i--) if (mods & M[i].bit) { flags &= ~M[i].flag; ipd_post_key(M[i].code, false, flags); }
+}
+
+// Releases any modifier the event source might still consider held (from an older host version).
+void ipd_mac_reset_modifiers(void) {
+    const uint16_t codes[] = {59, 56, 58, 55, 62, 60, 61, 54};
+    for (int i = 0; i < 8; i++) ipd_post_key(codes[i], false, 0);
 }
 
 // Types text as characters, whatever the Mac's keyboard layout is (Cyrillic, emoji…).

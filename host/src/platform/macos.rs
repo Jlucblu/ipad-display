@@ -26,6 +26,7 @@ extern "C" {
     fn ipd_mac_scroll(display: u32, dx: f64, dy: f64);
     fn ipd_mac_release_buttons();
     fn ipd_mac_key(keycode: u16, mods: i32);
+    fn ipd_mac_reset_modifiers();
     fn ipd_mac_key_text(utf16: *const u16, len: usize);
     fn ipd_mac_audio_start(muted: i32, cb: AudioCb, ctx: *mut c_void, err: *mut c_char, err_len: usize) -> *mut c_void;
     fn ipd_mac_audio_set_muted(h: *mut c_void, muted: i32);
@@ -53,6 +54,7 @@ struct MacDisplay {
 }
 
 pub fn create_display(o: &DisplayOptions) -> Result<Box<dyn Display>> {
+    unsafe { ipd_mac_reset_modifiers() }; // no modifier left held from an earlier session
     let mut info = [0 as c_char; 512];
     let id = unsafe { ipd_mac_display_create(o.width, o.height, o.hidpi as i32, o.refresh, info.as_mut_ptr(), info.len()) };
     if id == 0 {
