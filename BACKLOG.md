@@ -8,6 +8,10 @@
 - **Faster first connection:** cable polled every 0.3 s; the iPad returns to its last computer after 1.5 s
   and retries every 3 s. Cold start over the cable, measured: app launch → picture 2.6 s (port 0.44 s,
   host connects 0.14 s later, display 0.57 s, capture start 1.8 s). Timings logged on both sides.
+- **No more 10 s display setups:** setting the HiDPI mode (CGCompleteDisplayConfiguration, permanent)
+  sometimes blocks for exactly 10 s. macOS restores the remembered mode by itself after ~1.5 s, so the
+  host now waits up to 2.5 s for that and configures only if it does not happen.
+- Wi-Fi with pacing: RTT 117 → 12 ms, average latency 69 → 36 ms, lost frames 10 → 1 per ~2 min.
 - **On-screen keyboard:** the iOS keyboard types into the computer (menu → Keyboard). Text goes as
   characters (any layout, emoji); a bar adds Esc, Tab, one-shot Ctrl/⌥/⌘ and arrows; shortcuts map by key
   position (⌘ + «с» = ⌘C). The picture slides up so the spot last clicked stays above the keyboard.
@@ -82,7 +86,6 @@
 6. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
 
 ## Known issues
-- ScreenCaptureKit takes ~1.8 s to start on a new display; once a display took 10 s to create right after the previous one was removed (step timings now logged to find out why).
 - The iOS 10 keyboard covers about half the screen; the split / undocked keyboard (hold the hide key) is smaller.
 - Wi-Fi → cable switch shows a short hitch (new session waits for a keyframe); could keep both links until the first USB frame.
 - Over Wi-Fi the iPad's first connection after a pause can take a few seconds (display creation + capture start).

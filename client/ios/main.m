@@ -24,6 +24,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     BOOL _userDisconnected; // "Disconnect" was tapped: no automatic return until a new session
     BOOL _autoPending;      // an automatic connection is scheduled
     NSTimer *_retry;
+    NSDate *_lastAutoAttempt;
     UILabel *_stats;
     IPDTouchMouse *_mouse;
     UILabel *_toast;
@@ -146,6 +147,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 - (void)tryAutoReturn {
     NSString *last = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
     if (_client.connected || _userDisconnected || _autoPending || !last) return;
+    if (_lastAutoAttempt && -_lastAutoAttempt.timeIntervalSinceNow < 6) return; // one attempt at a time (setup takes seconds)
+    _lastAutoAttempt = [NSDate date];
     _picker.autoConnectName = last;
     [_picker autoConnectIfVisible];
 }

@@ -144,14 +144,23 @@ uint32_t ipd_mac_display_create(uint32_t w, uint32_t h, int hidpi, uint32_t refr
         uint32_t did = disp.displayID;
         uint64_t t2 = ipd_mac_now_us();
 
-        // The display appears asynchronously — wait for it and pick the mode.
+        // The display appears asynchronously. macOS usually restores the HiDPI mode it remembers for this
+        // display by itself; configuring the mode can block for 10 s, so only do it when needed.
+        gWantW = w; gWantH = h; gWantHiDPI = hidpi != 0;
         BOOL ok = NO;
+        for (int i = 0; i < 50 && !ok; i++) { // up to 2.5 s for the remembered mode to show up (seen at ~1.5 s)
+            CGDisplayModeRef m = CGDisplayCopyDisplayMode(did);
+            ok = m && CGDisplayModeGetWidth(m) == w && CGDisplayModeGetHeight(m) == h &&
+                 CGDisplayModeGetPixelWidth(m) == (hidpi ? w * 2 : w);
+            if (m) CGDisplayModeRelease(m);
+            if (!ok) usleep(50 * 1000);
+        }
+        [log appendString:ok ? @"remembered mode; " : @"mode set; "];
         for (int i = 0; i < 30 && !ok; i++) {
             ok = selectMode(did, w, h, hidpi, i == 29 ? log : nil);
             if (!ok) usleep(100 * 1000);
         }
         uint64_t t3 = ipd_mac_now_us();
-        gWantW = w; gWantH = h; gWantHiDPI = hidpi != 0;
         // The mode switch also lands asynchronously (the display may briefly report 1x1):
         // do not hand the display to capture until the wanted mode is really in effect.
         for (int i = 0; ok && i < 20 && !modeIsWanted(did); i++) {
