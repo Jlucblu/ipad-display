@@ -3,6 +3,11 @@
 ## Done
 
 ### 2026-12-12
+- **Three-finger swipes** like the Mac trackpad: left/right switch desktops and full-screen apps
+  (Ctrl+→/←), up opens Mission Control (Ctrl+↑), down App Exposé (Ctrl+↓).
+- Fixed: after closing and opening the lid touches landed on the Mac's own screen — CGDisplayBounds in the
+  host kept the arrangement from when the iPad display was main. The display's position now comes from
+  ScreenCaptureKit once a second.
 - **Packet pacing over Wi-Fi:** frames larger than 16 datagrams go out in bursts of 8 at ~4× the target
   bitrate (≥ 40 Mbit/s) instead of one burst; sending happens outside the lock so audio is not delayed.
 - **Faster first connection:** cable polled every 0.3 s; the iPad returns to its last computer after 1.5 s

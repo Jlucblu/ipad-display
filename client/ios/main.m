@@ -61,6 +61,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     __weak IPDViewController *weakSelf = self;
     _mouse.onThreeFingerTap = ^{ [weakSelf cycleAudioMode]; };
     _mouse.onThreeFingerHold = ^{ [weakSelf showPicker]; };
+    _mouse.onThreeFingerSwipe = ^(int dx, int dy) { [weakSelf threeFingerSwipe:dx dy:dy]; };
 
     _picker = [[IPDHostPicker alloc] initWithFrame:CGRectMake(0, 0, 560, 440)];
     _picker.autoConnectName = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
@@ -207,6 +208,14 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     (void)p;
     [_stats sizeToFit];
     _stats.frame = CGRectMake(0, 0, _stats.frame.size.width + 8, _stats.text.length ? _stats.frame.size.height + 4 : 0);
+}
+
+// Like the Mac trackpad: swipe left/right switches desktops and full-screen apps, up opens Mission
+// Control, down shows the current app's windows (the standard Ctrl+arrow shortcuts).
+- (void)threeFingerSwipe:(int)dx dy:(int)dy {
+    enum { HID_RIGHT = 0x4F, HID_LEFT = 0x50, HID_DOWN = 0x51, HID_UP = 0x52, MOD_CTRL = 1 };
+    uint16_t key = dx < 0 ? HID_RIGHT : dx > 0 ? HID_LEFT : dy < 0 ? HID_UP : HID_DOWN;
+    [_client sendKey:key modifiers:MOD_CTRL];
 }
 
 // toggles between the iPad and the computer

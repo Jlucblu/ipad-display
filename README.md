@@ -55,7 +55,7 @@ After that the pair reconnects without asking. Network traffic is encrypted (X25
 [Monocypher](https://monocypher.org)); USB stays in the clear.
 
 **Gestures:** tap — click (double tap — double click) · drag — drag · long press or two-finger tap — right click ·
-two-finger pan — scroll · three-finger tap — switch sound between iPad and computer · three-finger hold — menu (computers, keyboard, disconnect).
+two-finger pan — scroll · three-finger tap — switch sound between iPad and computer · three-finger hold — menu (computers, keyboard, disconnect) · three-finger swipe — like the trackpad: ←/→ desktops, ↑ Mission Control, ↓ App Exposé.
 
 **Keyboard:** menu → Keyboard. Text is typed as characters; the bar adds Esc, Tab, one-shot Ctrl/⌥/⌘ and arrows.
 

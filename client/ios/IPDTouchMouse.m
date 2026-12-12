@@ -15,6 +15,7 @@ static const NSTimeInterval kLongPress = 0.45;
 static const NSTimeInterval kTwoTapMax = 0.3;
 static const NSTimeInterval kThreeTapMax = 0.5;
 static const NSTimeInterval kThreeHold = 0.8;
+static const CGFloat kSwipeDistance = 60; // pt the three fingers travel for a swipe
 static const CGFloat kInertiaMin = 120;       // pt/s: slower means no inertia
 static const CGFloat kInertiaStop = 15;
 
@@ -181,7 +182,19 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
         break;
     }
     case TMThree:
-        if (dist([self centroid], _threeStartC) > kSlop * 2) { _state = TMDone; [_longTimer invalidate]; _longTimer = nil; } // a swipe
+        {
+            CGPoint c = [self centroid];
+            CGFloat dx = c.x - _threeStartC.x, dy = c.y - _threeStartC.y;
+            if (hypot(dx, dy) > kSwipeDistance) { // a swipe: fire once, ignore the rest of the gesture
+                [_longTimer invalidate]; _longTimer = nil;
+                _state = TMDone;
+                int sx = 0, sy = 0;
+                if (fabs(dx) > fabs(dy)) sx = dx > 0 ? 1 : -1; else sy = dy > 0 ? 1 : -1;
+                if (self.onThreeFingerSwipe) self.onThreeFingerSwipe(sx, sy);
+            } else if (hypot(dx, dy) > kSlop * 2) {
+                [_longTimer invalidate]; _longTimer = nil; // moving: not a hold
+            }
+        }
         break;
     default:
         break;

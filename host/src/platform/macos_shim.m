@@ -12,6 +12,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 #include <mach/mach_time.h>
 #include <stdatomic.h>
+#include <pthread.h>
 
 typedef void (*ipd_config_cb)(void *ctx, const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len);
 typedef void (*ipd_frame_cb)(void *ctx, const uint8_t *data, size_t len, uint64_t capture_us, int keyframe);
@@ -202,7 +203,13 @@ void ipd_mac_display_destroy(void) {
 }
 
 // ---------- capture + encoding ----------
-static atomic_int gInputSinceFrame; // defined below with the input code: pointer events since the last frame
+static atomic_int gInputSinceFrame;
+// Where the virtual display really is, refreshed from ScreenCaptureKit: CGDisplayBounds in a long-running
+// process can keep a stale arrangement (seen after closing and opening the lid), which sent touches to
+// the wrong screen.
+static pthread_mutex_t gFrameLock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t gFrameDisplay;
+static CGRect gFrame; // defined below with the input code: pointer events since the last frame
 @interface IPDStream : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     SCStream *_stream;
@@ -225,7 +232,7 @@ static atomic_int gInputSinceFrame; // defined below with the input code: pointe
     atomic_int _encInFlight;
     uint32_t _encErrors;
     uint64_t _diagSince;
-    uint64_t _lastCompleteUs, _lastRestartUs;
+    uint64_t _lastCompleteUs, _lastRestartUs, _lastFrameQueryUs;
 }
 @end
 
@@ -325,6 +332,21 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
                     _cbIdle, _cbOther, _lastOtherStatus, atomic_load(&_encInFlight), _encErrors);
         _cbComplete = _cbIdle = _cbOther = 0;
         _diagSince = t;
+    }
+    if (t - _lastFrameQueryUs > 1000000) { // where is the display now?
+        _lastFrameQueryUs = t;
+        uint32_t did = _displayID;
+        [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *c, NSError *e) {
+            for (SCDisplay *d in c.displays) {
+                if (d.displayID != did) continue;
+                pthread_mutex_lock(&gFrameLock);
+                BOOL moved = gFrameDisplay == did && !CGRectEqualToRect(gFrame, d.frame);
+                gFrameDisplay = did;
+                gFrame = d.frame;
+                pthread_mutex_unlock(&gFrameLock);
+                if (moved) fprintf(stderr, "display moved to %.0f,%.0f %.0fx%.0f\n", d.frame.origin.x, d.frame.origin.y, d.frame.size.width, d.frame.size.height);
+            }
+        }];
     }
     // watchdog: the user is moving the cursor on this display, yet capture reports "no change" for 2 s
     // — ScreenCaptureKit has silently stalled; restart it (at most every 5 s)
@@ -524,8 +546,16 @@ static CGPoint s_lastDownPoint;
 static int64_t s_clickCount;
 static double s_scrollRemX, s_scrollRemY;
 
+static CGRect ipd_display_frame(uint32_t displayID) {
+    pthread_mutex_lock(&gFrameLock);
+    BOOL fresh = gFrameDisplay == displayID && gFrame.size.width > 0;
+    CGRect f = gFrame;
+    pthread_mutex_unlock(&gFrameLock);
+    return fresh ? f : CGDisplayBounds(displayID);
+}
+
 static CGPoint ipd_point(uint32_t displayID, double x, double y) {
-    CGRect b = CGDisplayBounds(displayID);
+    CGRect b = ipd_display_frame(displayID);
     x = fmin(fmax(x, 0), 1); y = fmin(fmax(y, 0), 1);
     return CGPointMake(b.origin.x + fmin(x * b.size.width, b.size.width - 1),
                        b.origin.y + fmin(y * b.size.height, b.size.height - 1));
@@ -580,7 +610,7 @@ void ipd_mac_pointer(uint32_t displayID, int action, int button, double x, doubl
         s_clickCount = (button == s_lastButton && now - s_lastDownTime < 0.5 && near) ? s_clickCount + 1 : 1;
         s_lastButton = button; s_lastDownTime = now; s_lastDownPoint = p;
         s_buttons |= 1 << button;
-        CGRect b = CGDisplayBounds(displayID);
+        CGRect b = ipd_display_frame(displayID);
         fprintf(stderr, "%s click: touch %.3f,%.3f → %.0f,%.0f (display %.0f,%.0f %.0fx%.0f)\n",
                 button == 1 ? "right" : "left", x, y, p.x, p.y, b.origin.x, b.origin.y, b.size.width, b.size.height);
     } else {
@@ -591,7 +621,7 @@ void ipd_mac_pointer(uint32_t displayID, int action, int button, double x, doubl
 }
 
 void ipd_mac_scroll(uint32_t displayID, double dx, double dy) {
-    CGRect b = CGDisplayBounds(displayID);
+    CGRect b = ipd_display_frame(displayID);
     // accumulate fractional pixels, otherwise slow scrolling is lost
     s_scrollRemX += dx * b.size.width;
     s_scrollRemY += dy * b.size.height;
