@@ -89,12 +89,21 @@ static BOOL modeIsWanted(uint32_t did) {
     return ok;
 }
 
+static CFAbsoluteTime gWrongSince; // when the display was first seen in a wrong mode (0 = it is fine)
+
 static void checkMode(void) {
-    if (!gWatchDid || modeIsWanted(gWatchDid)) return;
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - gLastFix < 2) return; // do not fight the system in a loop
-    gLastFix = now;
+    if (!gWatchDid || modeIsWanted(gWatchDid)) { gWrongSince = 0; return; }
     CGRect b = CGDisplayBounds(gWatchDid);
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    // A display that reports a tiny size is in the middle of a reconfiguration. Reconfiguring it then
+    // crashed WindowServer once (assert creating a menu-bar surface, 2026-12-12): leave it alone.
+    if (b.size.width < 64 || b.size.height < 64) { gWrongSince = 0; return; }
+    // only act on a wrong mode that has lasted: transient states during reconfiguration pass by themselves
+    if (!gWrongSince) { gWrongSince = now; return; }
+    if (now - gWrongSince < 2) return;
+    if (now - gLastFix < 5) return; // do not fight the system in a loop
+    gLastFix = now;
+    gWrongSince = 0;
     fprintf(stderr, "display mode was reset by the system (%.0fx%.0f) — restoring %ux%u%s\n",
             b.size.width, b.size.height, gWantW, gWantH, gWantHiDPI ? " HiDPI" : "");
     NSMutableString *log = [NSMutableString string];
@@ -149,13 +158,16 @@ uint32_t ipd_mac_display_create(uint32_t w, uint32_t h, int hidpi, uint32_t refr
         // display by itself; configuring the mode can block for 10 s, so only do it when needed.
         gWantW = w; gWantH = h; gWantHiDPI = hidpi != 0;
         BOOL ok = NO;
-        for (int i = 0; i < 50 && !ok; i++) { // up to 2.5 s for the remembered mode to show up (seen at ~1.5 s)
+        int stable = 0; // the remembered mode must hold for 300 ms: right after creation it can flicker
+        for (int i = 0; i < 56 && stable < 6; i++) { // up to 2.8 s (the mode shows up at ~1.5 s)
             CGDisplayModeRef m = CGDisplayCopyDisplayMode(did);
-            ok = m && CGDisplayModeGetWidth(m) == w && CGDisplayModeGetHeight(m) == h &&
-                 CGDisplayModeGetPixelWidth(m) == (hidpi ? w * 2 : w);
+            BOOL right = m && CGDisplayModeGetWidth(m) == w && CGDisplayModeGetHeight(m) == h &&
+                         CGDisplayModeGetPixelWidth(m) == (hidpi ? w * 2 : w);
             if (m) CGDisplayModeRelease(m);
-            if (!ok) usleep(50 * 1000);
+            stable = right ? stable + 1 : 0;
+            usleep(50 * 1000);
         }
+        ok = stable >= 6;
         [log appendString:ok ? @"remembered mode; " : @"mode set; "];
         for (int i = 0; i < 30 && !ok; i++) {
             ok = selectMode(did, w, h, hidpi, i == 29 ? log : nil);
@@ -338,7 +350,7 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
         uint32_t did = _displayID;
         [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *c, NSError *e) {
             for (SCDisplay *d in c.displays) {
-                if (d.displayID != did) continue;
+                if (d.displayID != did || d.frame.size.width < 64) continue; // mid-reconfiguration
                 pthread_mutex_lock(&gFrameLock);
                 BOOL moved = gFrameDisplay == did && !CGRectEqualToRect(gFrame, d.frame);
                 gFrameDisplay = did;

@@ -97,6 +97,10 @@
 7. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
 
 ## Known issues
+- 2026-12-12 16:48: WindowServer crashed (assert creating a menu-bar IOSurface) right after the host
+  re-set the HiDPI mode on a virtual display that briefly reported 1×1 during a reconnect. The mode
+  watchdog now ignores tiny transient sizes, acts only on a wrong mode that lasts 2 s, at most every 5 s,
+  and the remembered mode must hold 300 ms before it is trusted. Watch for a recurrence.
 - The iPad 4's Wi-Fi drops out for several seconds at a time (seen: 7 s with almost nothing received).
   Wi-Fi sessions now survive 15 s of silence and the iPad resyncs video by itself afterwards.
   Cause found for one case: Bluetooth headphones on the iPad share the 2.4 GHz radio with Wi-Fi; under
