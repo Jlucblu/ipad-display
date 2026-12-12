@@ -5,7 +5,7 @@ use crate::platform::{
 use crate::protocol::{c2h, h2c, read_msg, AudioMode, Hello, VERSION};
 use crate::hub::{Hub, Link};
 use crate::secure::{Rx, Security, Tx};
-use crate::udp::UdpTx;
+use crate::udp::{self, UdpTx};
 
 /// The iPad answered "charge only" to this computer's USB connection.
 #[derive(Debug)]
@@ -357,6 +357,7 @@ fn writer_loop(
     wifi_kbps: u32,
 ) -> Result<()> {
     let mut config: Option<(Vec<u8>, Vec<u8>)> = None; // latest SPS/PPS, prefixed to keyframes over UDP
+    let mut udp_sock: Option<std::net::UdpSocket> = None; // paced sending happens outside the lock
     let mut frame_id: u32 = 0;
     let mut waiting_key = true;
     let mut next_ping = 0u64;
@@ -452,16 +453,26 @@ fn writer_loop(
                     s.frames += 1;
                     s.bytes += data.len() as u64;
                 }
-                let mut u = udp.lock().unwrap();
-                match u.as_mut() {
-                    Some(u) => {
-                        let cfg = if keyframe { config.as_ref().map(|(s, p)| (s.as_slice(), p.as_slice())) } else { None };
-                        u.send_frame(frame_id, keyframe, cfg, &data)?;
+                let prepared = {
+                    let mut u = udp.lock().unwrap();
+                    match u.as_mut() {
+                        Some(u) => {
+                            let cfg = if keyframe { config.as_ref().map(|(s, p)| (s.as_slice(), p.as_slice())) } else { None };
+                            if udp_sock.is_none() {
+                                udp_sock = u.socket().ok();
+                            }
+                            Some(u.prepare_frame(frame_id, keyframe, cfg, &data))
+                        }
+                        None => {
+                            udp_sock = None;
+                            None
+                        }
                     }
-                    None => {
-                        drop(u);
-                        send(w, h2c::FRAME, &[&frame_id.to_be_bytes(), &[keyframe as u8], &data])?;
-                    }
+                };
+                match (prepared, udp_sock.as_ref()) {
+                    // pace at ~4× the current target (at least 40 Mbit/s): fast enough not to add much delay
+                    (Some(dgs), Some(sock)) => udp::send_paced(sock, &dgs, (rate.cur * 4).max(40_000))?,
+                    _ => send(w, h2c::FRAME, &[&frame_id.to_be_bytes(), &[keyframe as u8], &data])?,
                 }
             }
         }

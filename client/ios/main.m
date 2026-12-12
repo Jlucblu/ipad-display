@@ -73,7 +73,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     [self advertise];
     // while disconnected, keep trying to return to the last computer (if it is on the network)
     __weak IPDViewController *weakSelf2 = self;
-    _retry = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *t) { [weakSelf2 tryAutoReturn]; }];
+    _retry = [NSTimer scheduledTimerWithTimeInterval:3 repeats:YES block:^(NSTimer *t) { [weakSelf2 tryAutoReturn]; }];
 
     _toast = [UILabel new];
     _toast.textColor = UIColor.whiteColor;
@@ -161,7 +161,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
         // automatic return to the last computer: give the cable a moment to reconnect first
         if (_autoPending) return;
         _autoPending = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             self->_autoPending = NO;
             if (!self->_client.connected && !self->_userDisconnected) [self->_client connectToHost:host port:port byUser:NO];
         });
@@ -292,6 +292,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 @implementation IPDAppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     app.idleTimerDisabled = YES; // keep the screen on while used as a monitor
+    NSLog(@"ipd: app launched");
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.rootViewController = [IPDViewController new];
     [self.window makeKeyAndVisible];

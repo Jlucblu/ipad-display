@@ -46,8 +46,20 @@ impl UdpTx {
         }
     }
 
-    /// Splits a frame into chunks plus one parity datagram per group of chunks.
-    pub fn send_frame(&mut self, frame_id: u32, keyframe: bool, config: Option<(&[u8], &[u8])>, data: &[u8]) -> io::Result<()> {
+    /// A second handle on the socket, for paced sending outside the lock.
+    pub fn socket(&self) -> io::Result<UdpSocket> {
+        self.sock.try_clone()
+    }
+
+    fn seal(&mut self, body: &[u8]) -> Vec<u8> {
+        let dg = seal_datagram(&self.key, self.seq, body);
+        self.seq += 1;
+        dg
+    }
+
+    /// Splits a frame into sealed datagrams: chunks plus one parity per group of chunks. The caller
+    /// sends them (paced) without holding the lock, so audio is not held up behind a keyframe.
+    pub fn prepare_frame(&mut self, frame_id: u32, keyframe: bool, config: Option<(&[u8], &[u8])>, data: &[u8]) -> Vec<Vec<u8>> {
         let mut payload = Vec::with_capacity(data.len() + 64);
         if let Some((sps, pps)) = config {
             payload.extend_from_slice(&(sps.len() as u16).to_be_bytes());
@@ -70,9 +82,11 @@ impl UdpTx {
             b.extend_from_slice(piece);
             bodies.push(b);
         }
+        let mut out = Vec::with_capacity(count + count / GROUP + 1);
         for (g, group) in payload.chunks(CHUNK * GROUP).enumerate() {
-            for b in &bodies[g * GROUP..(g * GROUP + group.len().div_ceil(CHUNK))] {
-                self.send_body(b)?;
+            for i in g * GROUP..(g * GROUP + group.len().div_ceil(CHUNK)) {
+                let dg = self.seal(&bodies[i]);
+                out.push(dg);
             }
             let n = group.len().div_ceil(CHUNK);
             if n > 1 {
@@ -92,7 +106,8 @@ impl UdpTx {
                 b.extend_from_slice(&(payload.len() as u32).to_be_bytes());
                 b.extend_from_slice(&(n as u16).to_be_bytes());
                 b.extend_from_slice(&parity);
-                self.send_body(&b)?;
+                let dg = self.seal(&b);
+                out.push(dg);
             }
         }
         self.sent_chunks += count as u32;
@@ -100,7 +115,7 @@ impl UdpTx {
         while self.cache.len() > CACHE_FRAMES {
             self.cache.pop_front();
         }
-        Ok(())
+        out
     }
 
     /// Resends the chunks a NACK asked for, if the frame is still cached.
@@ -137,5 +152,52 @@ impl UdpTx {
         self.sent_chunks = 0;
         self.resent_chunks = 0;
         c
+    }
+}
+
+/// Sends a frame's datagrams. Small frames go at once; large ones (keyframes, full-screen changes) in
+/// bursts of 8 at `pace_kbps`, so the iPad's Wi-Fi queue is not flooded by a hundred packets at once.
+pub fn send_paced(sock: &UdpSocket, dgs: &[Vec<u8>], pace_kbps: u32) -> io::Result<()> {
+    const BURST: usize = 8;
+    const UNPACED: usize = 16;
+    let start = std::time::Instant::now();
+    let mut sent_bytes = 0usize;
+    for (i, dg) in dgs.iter().enumerate() {
+        match sock.send(dg) {
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::ConnectionRefused) => {}
+            Err(e) if e.raw_os_error() == Some(55) => {} // ENOBUFS
+            Err(e) => return Err(e),
+        }
+        sent_bytes += dg.len();
+        if dgs.len() > UNPACED && (i + 1) % BURST == 0 {
+            let due = std::time::Duration::from_secs_f64(sent_bytes as f64 * 8.0 / (pace_kbps.max(1000) as f64 * 1000.0));
+            if let Some(wait) = due.checked_sub(start.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_frames_are_paced_small_ones_are_not() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        tx.connect(rx.local_addr().unwrap()).unwrap();
+        let big: Vec<Vec<u8>> = (0..100).map(|_| vec![0u8; 1240]).collect();
+        let t = std::time::Instant::now();
+        send_paced(&tx, &big, 40_000).unwrap();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        // 124 kB at 40 Mbit/s ≈ 25 ms (the last burst is not waited for)
+        assert!((18.0..45.0).contains(&ms), "100 datagrams took {ms:.1} ms");
+        let small: Vec<Vec<u8>> = (0..10).map(|_| vec![0u8; 1240]).collect();
+        let t = std::time::Instant::now();
+        send_paced(&tx, &small, 40_000).unwrap();
+        assert!(t.elapsed().as_millis() < 5);
     }
 }

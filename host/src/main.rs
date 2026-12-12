@@ -210,7 +210,7 @@ fn usb_watch(args: &Args, hub: &hub::Hub, run_session: &dyn Fn(Box<dyn Conn>, hu
             Err(e) => log_once(&mut last, format!("USB: {e:#}")),
         }
         hub.expire_display();
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(300)); // a local query: cheap, and the cable shows up faster
     }
 }
 

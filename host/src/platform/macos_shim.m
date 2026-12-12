@@ -128,8 +128,10 @@ uint32_t ipd_mac_display_create(uint32_t w, uint32_t h, int hidpi, uint32_t refr
         desc.productID = 0x1A04;
         desc.serialNum = 0x0001;
 
+        uint64_t t0 = ipd_mac_now_us();
         CGVirtualDisplay *disp = [[DispC alloc] initWithDescriptor:desc];
         if (!disp) { snprintf(info, infoLen, "initWithDescriptor returned nil"); return 0; }
+        uint64_t t1 = ipd_mac_now_us();
 
         CGVirtualDisplaySettings *s = [[SetC alloc] init];
         s.hiDPI = hidpi ? 1 : 0;
@@ -140,6 +142,7 @@ uint32_t ipd_mac_display_create(uint32_t w, uint32_t h, int hidpi, uint32_t refr
         if (![disp applySettings:s]) { snprintf(info, infoLen, "applySettings failed"); return 0; }
         gVirtualDisplay = disp;
         uint32_t did = disp.displayID;
+        uint64_t t2 = ipd_mac_now_us();
 
         // The display appears asynchronously — wait for it and pick the mode.
         BOOL ok = NO;
@@ -147,6 +150,7 @@ uint32_t ipd_mac_display_create(uint32_t w, uint32_t h, int hidpi, uint32_t refr
             ok = selectMode(did, w, h, hidpi, i == 29 ? log : nil);
             if (!ok) usleep(100 * 1000);
         }
+        uint64_t t3 = ipd_mac_now_us();
         gWantW = w; gWantH = h; gWantHiDPI = hidpi != 0;
         // The mode switch also lands asynchronously (the display may briefly report 1x1):
         // do not hand the display to capture until the wanted mode is really in effect.
@@ -154,6 +158,9 @@ uint32_t ipd_mac_display_create(uint32_t w, uint32_t h, int hidpi, uint32_t refr
             if (i == 10) selectMode(did, w, h, hidpi, nil); // nudge once more halfway
             usleep(100 * 1000);
         }
+        uint64_t t4 = ipd_mac_now_us();
+        [log appendFormat:@"[create %llu ms, settings %llu ms, mode %llu ms, settle %llu ms] ",
+            (t1 - t0) / 1000, (t2 - t1) / 1000, (t3 - t2) / 1000, (t4 - t3) / 1000];
         gWatchDid = did;
         CGDisplayRegisterReconfigurationCallback(reconfigured, NULL);
         // fallback in case a revert arrives without a notification
@@ -422,7 +429,7 @@ void *ipd_mac_stream_start(uint32_t displayID, uint32_t w, uint32_t h, uint32_t 
             }];
             dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
             if (scErr) break;
-            if (!target) usleep(200 * 1000);
+            if (!target) usleep(100 * 1000);
         }
         if (!target) {
             snprintf(err, errLen, "%s", scErr ? [NSString stringWithFormat:@"ScreenCaptureKit: %@ (Screen Recording permission required)", scErr.localizedDescription].UTF8String

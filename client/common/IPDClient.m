@@ -65,6 +65,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     IPDCipher _rx;            // session thread only
     CMVideoFormatDescriptionRef _fmt; // session thread only
     BOOL _waitKey;
+    BOOL _firstShown; // session thread: log the first frame handed to the display
     IPDAudioPlayer *_audio;
     // UDP media (network sessions): while _udpMedia is set, video arrives on the UDP thread only
     volatile BOOL _udpMedia;
@@ -240,6 +241,7 @@ static void tuneSocket(int fd) {
         pthread_mutex_lock(&_lock);
         _listenFd = ls;
         pthread_mutex_unlock(&_lock);
+        NSLog(@"ipd: listening on %u", _port);
         if (!self.connected) [self status:NSLocalizedString(@"Waiting for host…", nil)];
 
         for (;;) {
@@ -250,6 +252,7 @@ static void tuneSocket(int fd) {
             }
             if ([self isSuspended]) { close(fd); break; }
             tuneSocket(fd);
+            NSLog(@"ipd: connection accepted");
             [NSThread detachNewThreadWithBlock:^{ [self handleConnection:fd outgoing:NO byUser:NO]; }];
         }
 
@@ -536,6 +539,7 @@ static BOOL isLoopbackPeer(int fd) {
 // The session loop: HELLO, then video, audio and control until the connection ends.
 - (void)serve:(int)fd {
     _waitKey = YES;
+    _firstShown = NO;
     if (_fmt) { CFRelease(_fmt); _fmt = NULL; }
     pthread_mutex_lock(&_lock);
     BOOL secure = _secure;
@@ -931,6 +935,7 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
 
     uint8_t ack[4];
     wr32(ack, frameId);
+    if (!_firstShown) { _firstShown = YES; NSLog(@"ipd: first frame shown"); }
     [self send:C2H_FRAME_SHOWN payload:ack length:4];
 }
 @end
