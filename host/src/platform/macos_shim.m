@@ -835,8 +835,15 @@ void ipd_mac_key(uint16_t keycode, int mods) {
     };
     CGEventFlags flags = 0;
     for (int i = 0; i < 4; i++) if (mods & M[i].bit) { flags |= M[i].flag; ipd_post_key(M[i].code, true, flags); }
-    ipd_post_key(keycode, true, flags);
-    ipd_post_key(keycode, false, flags);
+    // Real arrow / F / navigation keys carry Fn (and arrows the keypad flag); without them macOS does not
+    // recognize its own shortcuts such as Ctrl+arrow for Mission Control and Spaces.
+    CGEventFlags keyFlags = flags;
+    if (keycode >= 123 && keycode <= 126) keyFlags |= kCGEventFlagMaskSecondaryFn | kCGEventFlagMaskNumericPad;
+    else if ((keycode >= 115 && keycode <= 122) || keycode == 96 || keycode == 97 || keycode == 98 || keycode == 99 ||
+             keycode == 100 || keycode == 101 || keycode == 103 || keycode == 109 || keycode == 111)
+        keyFlags |= kCGEventFlagMaskSecondaryFn;
+    ipd_post_key(keycode, true, keyFlags);
+    ipd_post_key(keycode, false, keyFlags);
     for (int i = 3; i >= 0; i--) if (mods & M[i].bit) { flags &= ~M[i].flag; ipd_post_key(M[i].code, false, flags); }
 }
 

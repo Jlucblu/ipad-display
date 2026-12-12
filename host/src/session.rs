@@ -594,7 +594,13 @@ fn reader_loop(
                 }
             }
             c2h::KEY if p.len() >= 3 => {
-                stream.key(u16::from_be_bytes([p[0], p[1]]), p[2]);
+                let (hid, mods) = (u16::from_be_bytes([p[0], p[1]]), p[2]);
+                if mods != 0 {
+                    eprintln!("key: hid 0x{hid:02x} with {}{}{}{}", if mods & 1 != 0 { "ctrl " } else { "" },
+                        if mods & 2 != 0 { "shift " } else { "" }, if mods & 4 != 0 { "alt " } else { "" },
+                        if mods & 8 != 0 { "cmd" } else { "" });
+                }
+                stream.key(hid, mods);
             }
             c2h::AUDIO_MODE if !p.is_empty() => {
                 audio.mode.store(AudioMode::from_u8(p[0]) as u8, Ordering::SeqCst);
