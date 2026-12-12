@@ -320,7 +320,7 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
     uint64_t t = ipd_mac_now_us();
     if (!_diagSince) _diagSince = t;
     if (t - _diagSince >= 3000000) { // every 3 s: if no complete frame came, say what did
-        if (_cbComplete == 0)
+        if (_cbComplete == 0 && atomic_load(&gInputSinceFrame) > 0) // only when the user is moving the cursor
             fprintf(stderr, "capture: no new frames for 3 s (idle %u, other %u [status %u], encoder in flight %d, errors %u)\n",
                     _cbIdle, _cbOther, _lastOtherStatus, atomic_load(&_encInFlight), _encErrors);
         _cbComplete = _cbIdle = _cbOther = 0;
