@@ -104,6 +104,10 @@ pub trait Stream: Send + Sync {
     fn pointer(&self, action: PointerAction, button: MouseButton, x: f64, y: f64);
     /// content offset in screen fractions; dy > 0 moves content down
     fn scroll(&self, dx: f64, dy: f64);
+    /// types text as characters (independent of the keyboard layout)
+    fn key_text(&self, text: &str);
+    /// presses a key: USB HID usage (page 7) with modifiers (bit 0 Ctrl, 1 Shift, 2 Alt, 3 Cmd/Win)
+    fn key(&self, hid: u16, mods: u8);
 }
 
 #[cfg(target_os = "macos")]

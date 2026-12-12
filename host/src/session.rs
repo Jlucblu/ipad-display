@@ -201,6 +201,7 @@ pub fn run(
     hub: &Hub,
     wifi_kbps: u32,
 ) -> Result<()> {
+    let t0 = std::time::Instant::now();
     conn.tune();
     conn.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
     let mut reader = conn.try_clone_conn()?;
@@ -269,6 +270,7 @@ pub fn run(
             return Err(e);
         }
     };
+    eprintln!("session ready to stream after {} ms (handshake + HELLO)", t0.elapsed().as_millis());
     let pipe = hub.take_pipeline(&params, make_display)?;
     let (tx, rx) = sync_channel(QUEUE_DEPTH);
     pipe.sink.attach(tx);
@@ -360,6 +362,8 @@ fn writer_loop(
     let mut next_ping = 0u64;
     let mut next_report = now_us() + 1_000_000;
     let wifi = stats.lock().unwrap().link == "Wi-Fi";
+    let t_start = std::time::Instant::now();
+    let mut first_frame = true;
     let mut rate = if wifi { RateControl::for_wifi(p.bitrate_kbps.min(wifi_kbps)) } else { RateControl::new(p.bitrate_kbps) };
     stream.set_bitrate(rate.cur); // Wi-Fi starts at its own cap (the pipeline may come from a USB session)
 
@@ -433,6 +437,10 @@ fn writer_loop(
                     continue;
                 }
                 waiting_key = false;
+                if first_frame {
+                    first_frame = false;
+                    eprintln!("first frame sent {} ms after capture setup", t_start.elapsed().as_millis());
+                }
                 frame_id = frame_id.wrapping_add(1);
                 {
                     let mut s = stats.lock().unwrap();
@@ -544,6 +552,14 @@ fn reader_loop(
                 if let Some(u) = media.udp.lock().unwrap().as_mut() {
                     u.resend(frame, &idx)?;
                 }
+            }
+            c2h::KEY_TEXT => {
+                if let Ok(text) = std::str::from_utf8(&p) {
+                    stream.key_text(text);
+                }
+            }
+            c2h::KEY if p.len() >= 3 => {
+                stream.key(u16::from_be_bytes([p[0], p[1]]), p[2]);
             }
             c2h::AUDIO_MODE if !p.is_empty() => {
                 audio.mode.store(AudioMode::from_u8(p[0]) as u8, Ordering::SeqCst);

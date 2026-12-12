@@ -2,6 +2,7 @@
 #import "IPDClient.h"
 #import "IPDTouchMouse.h"
 #import "IPDHostPicker.h"
+#import "IPDKeyboard.h"
 
 static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the last Wi-Fi computer
 
@@ -17,6 +18,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 @implementation IPDViewController {
     IPDClient *_client;
     IPDHostPicker *_picker;
+    IPDKeyboard *_keyboard;
     NSNetService *_advert; // announces this iPad as _ipad-display._tcp
     NSString *_lastStatus; // what the client last reported, to tell it apart from our own messages
     BOOL _userDisconnected; // "Disconnect" was tapped: no automatic return until a new session
@@ -63,6 +65,9 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     _picker.autoConnectName = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
     _picker.onConnect = ^(NSString *host, uint16_t port, NSString *name, BOOL byUser) { [weakSelf connectTo:host port:port name:name byUser:byUser]; };
     _picker.onDisconnect = ^{ [weakSelf disconnect]; };
+    _picker.onKeyboard = ^{ [weakSelf showKeyboard]; };
+    _keyboard = [[IPDKeyboard alloc] initWithClient:_client];
+    [self.view addSubview:_keyboard];
     [self.view addSubview:_picker];
     [_picker startBrowsing];
     [self advertise];
@@ -81,6 +86,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     _toast.userInteractionEnabled = NO;
     [self.view addSubview:_toast];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:self selector:@selector(keyboardFrameWillChange:) name:UIKeyboardWillChangeFrameNotification object:nil];
     [nc addObserver:_client selector:@selector(suspend) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [nc addObserver:_client selector:@selector(resume) name:UIApplicationWillEnterForegroundNotification object:nil];
     [nc addObserver:self selector:@selector(willEnterForeground) name:UIApplicationWillEnterForegroundNotification object:nil];
@@ -106,6 +112,29 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     if (!_client.connected) _picker.autoConnectName = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
     [_picker startBrowsing];
     [self advertise];
+}
+
+// Like native apps: while the keyboard covers the bottom, slide the picture up so the spot last
+// touched (usually the text field) stays visible. Touches still map correctly: UIKit accounts for
+// the view's transform.
+- (void)keyboardFrameWillChange:(NSNotification *)n {
+    CGRect kb = [self.view.window convertRect:[n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue] fromWindow:nil];
+    CGFloat screenH = self.view.window.bounds.size.height;
+    CGFloat covered = MAX(0, screenH - kb.origin.y); // 0 when hidden; an undocked/split keyboard covers less
+    if (kb.origin.y >= screenH || kb.size.height < 1) covered = 0;
+    CGFloat shift = 0;
+    if (covered > 0) {
+        CGFloat visible = screenH - covered;
+        CGFloat target = visible * 0.4; // put the touched spot in the upper part of what is left
+        shift = MIN(covered, MAX(0, _mouse.lastTouch.y - target));
+    }
+    NSTimeInterval d = [n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    [UIView animateWithDuration:d animations:^{ self.view.transform = CGAffineTransformMakeTranslation(0, -shift); }];
+}
+
+- (void)showKeyboard {
+    _picker.hidden = YES;
+    [_keyboard show];
 }
 
 - (void)showPicker {

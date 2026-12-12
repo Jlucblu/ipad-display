@@ -197,7 +197,10 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
     case TMPending:
         if (![touches containsObject:_primary]) break;
         [_longTimer invalidate]; _longTimer = nil;
-        if (!cancelled) [self click:IPDMouseLeft at:_start];
+        if (!cancelled) {
+            [self click:IPDMouseLeft at:_start];
+            _lastTouch = _start; // a click is where text input usually goes
+        }
         _state = TMIdle;
         break;
     case TMDrag:

@@ -141,7 +141,7 @@
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return 2; }
 
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return self.connected ? 1 : 0;
+    if (section == 0) return self.connected ? 2 : 0; // Keyboard, Disconnect
     return MAX((NSInteger)_services.count, 1);
 }
 
@@ -152,8 +152,9 @@
     c.detailTextLabel.textColor = UIColor.grayColor;
     c.selectionStyle = UITableViewCellSelectionStyleDefault;
     if (ip.section == 0) {
-        c.textLabel.text = NSLocalizedString(@"Disconnect", nil);
-        c.textLabel.textColor = [UIColor colorWithRed:1 green:0.4 blue:0.4 alpha:1];
+        BOOL kb = ip.row == 0;
+        c.textLabel.text = kb ? NSLocalizedString(@"Keyboard", nil) : NSLocalizedString(@"Disconnect", nil);
+        c.textLabel.textColor = kb ? UIColor.whiteColor : [UIColor colorWithRed:1 green:0.4 blue:0.4 alpha:1];
         c.detailTextLabel.text = nil;
     } else if (_services.count == 0) {
         c.textLabel.text = NSLocalizedString(@"Searching for computers…", nil);
@@ -172,7 +173,8 @@
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [t deselectRowAtIndexPath:ip animated:YES];
     if (ip.section == 0) {
-        if (self.onDisconnect) self.onDisconnect();
+        if (ip.row == 0) { if (self.onKeyboard) self.onKeyboard(); }
+        else if (self.onDisconnect) self.onDisconnect();
         return;
     }
     if (ip.row >= (NSInteger)_services.count) return;

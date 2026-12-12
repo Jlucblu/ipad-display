@@ -186,6 +186,7 @@ void ipd_mac_display_destroy(void) {
 }
 
 // ---------- capture + encoding ----------
+static atomic_int gInputSinceFrame; // defined below with the input code: pointer events since the last frame
 @interface IPDStream : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     SCStream *_stream;
@@ -203,11 +204,19 @@ void ipd_mac_display_destroy(void) {
     int _refreshes;
     uint32_t _displayID;           // for restarting capture
     SCStreamConfiguration *_cfg;
+    // diagnostics (capture queue only), reported when frames stop
+    uint32_t _cbComplete, _cbIdle, _cbOther, _lastOtherStatus;
+    atomic_int _encInFlight;
+    uint32_t _encErrors;
+    uint64_t _diagSince;
+    uint64_t _lastCompleteUs, _lastRestartUs;
 }
 @end
 
 static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeInfoFlags flags, CMSampleBufferRef sb) {
     IPDStream *s = (__bridge IPDStream *)refcon;
+    atomic_fetch_sub(&s->_encInFlight, 1);
+    if (st != noErr && s->_encErrors++ < 5) fprintf(stderr, "encoder: output error %d\n", (int)st);
     if (st != noErr || !sb || atomic_load(&s->_stopped)) return;
     uint64_t cap = (uint64_t)(uintptr_t)srcRefcon;
 
@@ -252,7 +261,12 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
     NSDictionary *props = nil;
     if (atomic_exchange(&_forceKey, false)) props = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
     CMTime pts = CMClockGetTime(CMClockGetHostTimeClock());
-    VTCompressionSessionEncodeFrame(_enc, pb, pts, kCMTimeInvalid, (__bridge CFDictionaryRef)props, (void *)(uintptr_t)cap, NULL);
+    atomic_fetch_add(&_encInFlight, 1);
+    OSStatus st = VTCompressionSessionEncodeFrame(_enc, pb, pts, kCMTimeInvalid, (__bridge CFDictionaryRef)props, (void *)(uintptr_t)cap, NULL);
+    if (st != noErr) {
+        atomic_fetch_sub(&_encInFlight, 1);
+        if (_encErrors++ < 5) fprintf(stderr, "encoder: EncodeFrame failed (%d)\n", (int)st);
+    }
 }
 
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sb ofType:(SCStreamOutputType)type {
@@ -262,7 +276,14 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
     NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(att, 0);
     NSNumber *status = info[SCStreamFrameInfoStatus];
     // Idle = the screen did not change: send nothing, the client keeps the last frame.
-    if (!status || status.integerValue != SCFrameStatusComplete) return;
+    if (!status || status.integerValue != SCFrameStatusComplete) {
+        if (status && status.integerValue == SCFrameStatusIdle) _cbIdle++;
+        else { _cbOther++; _lastOtherStatus = (uint32_t)status.integerValue; }
+        return;
+    }
+    _cbComplete++;
+    atomic_store(&gInputSinceFrame, 0);
+    _lastCompleteUs = ipd_mac_now_us();
     CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sb);
     if (!pb) return;
     NSNumber *dt = info[SCStreamFrameInfoDisplayTime];
@@ -279,7 +300,27 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
 // Runs every 50 ms on _q: after motion stops it re-sends a couple of frames of the same image
 // (the encoder refines quality) and serves a deferred keyframe request.
 - (void)tick {
-    if (atomic_load(&_stopped) || !_lastPb) return;
+    if (atomic_load(&_stopped)) return;
+    uint64_t t = ipd_mac_now_us();
+    if (!_diagSince) _diagSince = t;
+    if (t - _diagSince >= 3000000) { // every 3 s: if no complete frame came, say what did
+        if (_cbComplete == 0)
+            fprintf(stderr, "capture: no new frames for 3 s (idle %u, other %u [status %u], encoder in flight %d, errors %u)\n",
+                    _cbIdle, _cbOther, _lastOtherStatus, atomic_load(&_encInFlight), _encErrors);
+        _cbComplete = _cbIdle = _cbOther = 0;
+        _diagSince = t;
+    }
+    // watchdog: the user is moving the cursor on this display, yet capture reports "no change" for 2 s
+    // — ScreenCaptureKit has silently stalled; restart it (at most every 5 s)
+    if (_lastCompleteUs && t - _lastCompleteUs > 2000000 && atomic_load(&gInputSinceFrame) > 10 && t - _lastRestartUs > 5000000) {
+        _lastRestartUs = t;
+        fprintf(stderr, "capture: input but no frames for 2 s (idle %u, other %u) — restarting capture\n", _cbIdle, _cbOther);
+        atomic_store(&gInputSinceFrame, 0);
+        SCStream *old = _stream;
+        [old stopCaptureWithCompletionHandler:^(NSError *e) {}];
+        [self restartCapture:10];
+    }
+    if (!_lastPb) return;
     uint64_t now = ipd_mac_now_us(), idle = now - _lastFrameUs;
     BOOL force = atomic_load(&_forceKey) && idle > 50000;
     if (force || (idle > 120000 && _refreshes < 2)) {
@@ -460,6 +501,7 @@ void ipd_mac_stream_stop(void *h) {
 // ---------- input: mouse events from the client ----------
 // Called only from the session reader thread, so state lives in plain statics.
 static int s_buttons;                 // bitmask of held buttons (1 << button)
+// gInputSinceFrame (declared above): pointer events since the last captured frame
 static int s_lastButton = -1;
 static CFAbsoluteTime s_lastDownTime;
 static CGPoint s_lastDownPoint;
@@ -506,6 +548,7 @@ static CGEventType ipd_type(int action, int button) {
 
 void ipd_mac_pointer(uint32_t displayID, int action, int button, double x, double y) {
     if (button < 0 || button > 2) button = 0;
+    atomic_fetch_add(&gInputSinceFrame, 1);
     CGPoint p = ipd_point(displayID, x, y);
     if (action == 0) { // move: with a button held this is a drag
         if (s_buttons & 1) ipd_post_mouse(kCGEventLeftMouseDragged, p, 0, 0);
@@ -722,4 +765,44 @@ int ipd_mac_bonjour_register(const char *name, const char *type, uint16_t port, 
                                                htons(port), txtLen, txt, NULL, NULL);
     if (e != kDNSServiceErr_NoError) { gBonjour = NULL; return (int)e; }
     return 0;
+}
+
+// ---------- keyboard ----------
+
+static CGEventFlags ipd_flags(int mods) {
+    CGEventFlags f = 0;
+    if (mods & 1) f |= kCGEventFlagMaskControl;
+    if (mods & 2) f |= kCGEventFlagMaskShift;
+    if (mods & 4) f |= kCGEventFlagMaskAlternate;
+    if (mods & 8) f |= kCGEventFlagMaskCommand;
+    return f;
+}
+
+// A key press with modifiers (Cmd+C etc.). Flags are set on the events themselves, so no modifier
+// can get stuck down.
+void ipd_mac_key(uint16_t keycode, int mods) {
+    for (int down = 1; down >= 0; down--) {
+        CGEventRef e = CGEventCreateKeyboardEvent(ipd_source(), keycode, down);
+        if (!e) return;
+        CGEventSetFlags(e, ipd_flags(mods));
+        CGEventPost(kCGHIDEventTap, e);
+        CFRelease(e);
+    }
+}
+
+// Types text as characters, whatever the Mac's keyboard layout is (Cyrillic, emoji…).
+void ipd_mac_key_text(const uint16_t *s, size_t n) {
+    for (size_t i = 0; i < n;) {
+        size_t len = n - i < 16 ? n - i : 16;
+        if (len > 1 && s[i + len - 1] >= 0xD800 && s[i + len - 1] < 0xDC00) len--; // keep surrogate pairs together
+        for (int down = 1; down >= 0; down--) {
+            CGEventRef e = CGEventCreateKeyboardEvent(ipd_source(), 0, down);
+            if (!e) return;
+            CGEventSetFlags(e, 0);
+            CGEventKeyboardSetUnicodeString(e, len, s + i);
+            CGEventPost(kCGHIDEventTap, e);
+            CFRelease(e);
+        }
+        i += len;
+    }
 }

@@ -55,7 +55,9 @@ After that the pair reconnects without asking. Network traffic is encrypted (X25
 [Monocypher](https://monocypher.org)); USB stays in the clear.
 
 **Gestures:** tap — click (double tap — double click) · drag — drag · long press or two-finger tap — right click ·
-two-finger pan — scroll · three-finger tap — switch sound between iPad and computer · three-finger hold — computer menu.
+two-finger pan — scroll · three-finger tap — switch sound between iPad and computer · three-finger hold — menu (computers, keyboard, disconnect).
+
+**Keyboard:** menu → Keyboard. Text is typed as characters; the bar adds Esc, Tab, one-shot Ctrl/⌥/⌘ and arrows.
 
 **Limitations:** the A6X decoder handles H.264 up to level 4.2, so the default stream is 1664×1248
 (native 2048×1536 goes black). `CGVirtualDisplay` is a private macOS API. System audio capture needs macOS 14.2+.

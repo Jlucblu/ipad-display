@@ -72,13 +72,16 @@ impl Hub {
                 display
             }
             None => {
+                let t = Instant::now();
                 let d = make()?;
-                eprintln!("virtual display: {}", d.describe());
+                eprintln!("virtual display: {} ({} ms)", d.describe(), t.elapsed().as_millis());
                 d
             }
         };
+        let t = Instant::now();
         let sink = Arc::new(Sink::new());
         let stream = display.start_stream(params, sink.clone())?;
+        eprintln!("capture started ({} ms)", t.elapsed().as_millis());
         Ok(Pipeline { stream, sink, display, params: *params })
     }
 

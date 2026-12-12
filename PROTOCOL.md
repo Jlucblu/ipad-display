@@ -15,6 +15,8 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x05 | POINTER | u8 action (0 move, 1 down, 2 up) · u8 button (0 left, 1 right, 2 middle) · u16 x · u16 y (0..65535, screen fraction) |
 | 0x06 | SCROLL | i16 dx · i16 dy — content offset as a screen fraction × 32767; dy > 0 moves content down |
 | 0x07 | AUDIO_MODE | u8 where audio plays: 0 computer, 1 iPad |
+| 0x08 | KEY_TEXT | UTF-8 text typed on the iPad (inserted as characters, independent of the keyboard layout) |
+| 0x09 | KEY | u16 USB HID usage (page 7: letters, Enter, Esc, arrows, F-keys…) · u8 modifiers (bit 0 Ctrl, 1 Shift, 2 Alt/Option, 3 Cmd/Win) — a press (down + up) |
 
 ## Host → client
 | Type | Name | Payload |

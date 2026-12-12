@@ -10,6 +10,8 @@
 @property (nonatomic, copy) void (^onThreeFingerTap)(void);
 @property (nonatomic, copy) void (^onThreeFingerHold)(void);
 - (void)touchesBegan:(NSSet<UITouch *> *)touches;
+// Where the last touch began (view coordinates): the keyboard keeps that spot visible.
+@property (nonatomic, readonly) CGPoint lastTouch;
 - (void)touchesMoved:(NSSet<UITouch *> *)touches;
 - (void)touchesEnded:(NSSet<UITouch *> *)touches;
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches;

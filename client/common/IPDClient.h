@@ -55,6 +55,10 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 - (void)sendPointer:(IPDPointerAction)action button:(IPDMouseButton)button x:(float)x y:(float)y;
 // Content offset in screen fractions; dy > 0 moves content down.
 - (void)sendScrollX:(float)dx y:(float)dy;
+// Text typed on the iPad (inserted as characters on the computer).
+- (void)sendKeyText:(NSString *)text;
+// A key press: USB HID usage (page 7) and modifiers (bit 0 Ctrl, 1 Shift, 2 Alt, 3 Cmd).
+- (void)sendKey:(uint16_t)hid modifiers:(uint8_t)mods;
 // 0 computer, 1 iPad; the host answers with -ipdClientAudioMode:.
 - (void)sendAudioMode:(uint8_t)mode;
 @end

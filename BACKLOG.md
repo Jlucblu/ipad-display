@@ -3,6 +3,12 @@
 ## Done
 
 ### 2026-12-12
+- **On-screen keyboard:** the iOS keyboard types into the computer (menu → Keyboard). Text goes as
+  characters (any layout, emoji); a bar adds Esc, Tab, one-shot Ctrl/⌥/⌘ and arrows; shortcuts map by key
+  position (⌘ + «с» = ⌘C). The picture slides up so the spot last clicked stays above the keyboard.
+- **Capture watchdog:** if the cursor moves on the display but ScreenCaptureKit reports no change for 2 s,
+  capture restarts. Diagnostics in the log when frames stop (idle/other statuses, encoder in flight).
+- Connection setup timing in the log (host side ≈ 2 s on a cold start: display 0.5 s, capture 1.5 s).
 - **UDP media over Wi-Fi:** video and audio as encrypted datagrams, one XOR parity per 10 chunks, NACKs
   for the rest, frames dropped after 150 ms instead of stalling the stream; falls back to TCP if no UDP
   arrives. Measured: ~20 ms average, p95 30–50 ms, no multi-second stalls (TCP: stalls up to 2 s).
@@ -65,12 +71,14 @@
    switching from another computer.
 3. ~~**Low-latency Wi-Fi transport.**~~ done 2026-12-12 (UDP). Still possible: UDP with FEC and NACK, late frames dropped instead of retransmitted,
    intra-refresh instead of large keyframes. TCP turns a 1–2 s Wi-Fi blip into a multi-second stall.
-4. **On-screen keyboard** on the iPad that types into the computer.
+4. ~~**On-screen keyboard**~~ done 2026-12-12.
 5. **Windows host** (IddCx virtual display, DXGI Desktop Duplication, Media Foundation, SendInput,
    WASAPI loopback). Required.
 6. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
 
 ## Known issues
+- The first connection feels slow: ≈ 2 s on the host plus the iPad side (cable polling, Bonjour, 3 s grace before an automatic Wi-Fi return) — to measure and trim.
+- The iOS 10 keyboard covers about half the screen; the split / undocked keyboard (hold the hide key) is smaller.
 - Wi-Fi → cable switch shows a short hitch (new session waits for a keyframe); could keep both links until the first USB frame.
 - Over Wi-Fi the iPad's first connection after a pause can take a few seconds (display creation + capture start).
 - The Linux/Windows Bonjour path (mdns-sd) is written but not compiled yet.

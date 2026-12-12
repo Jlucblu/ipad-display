@@ -25,6 +25,8 @@ extern "C" {
     fn ipd_mac_pointer(display: u32, action: i32, button: i32, x: f64, y: f64);
     fn ipd_mac_scroll(display: u32, dx: f64, dy: f64);
     fn ipd_mac_release_buttons();
+    fn ipd_mac_key(keycode: u16, mods: i32);
+    fn ipd_mac_key_text(utf16: *const u16, len: usize);
     fn ipd_mac_audio_start(muted: i32, cb: AudioCb, ctx: *mut c_void, err: *mut c_char, err_len: usize) -> *mut c_void;
     fn ipd_mac_audio_set_muted(h: *mut c_void, muted: i32);
     fn ipd_mac_audio_stop(h: *mut c_void);
@@ -116,6 +118,15 @@ impl Stream for MacStream {
     fn scroll(&self, dx: f64, dy: f64) {
         unsafe { ipd_mac_scroll(self.display, dx, dy) }
     }
+    fn key_text(&self, text: &str) {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        unsafe { ipd_mac_key_text(units.as_ptr(), units.len()) }
+    }
+    fn key(&self, hid: u16, mods: u8) {
+        if let Some(code) = mac_keycode(hid) {
+            unsafe { ipd_mac_key(code, mods as i32) }
+        }
+    }
 }
 
 impl Drop for MacStream {
@@ -206,4 +217,44 @@ pub fn advertise(name: &str, service_type: &str, port: u16, txt: &[(&str, &str)]
         bail!("DNSServiceRegister failed ({e})");
     }
     Ok(())
+}
+
+// ---------- keyboard ----------
+
+/// USB HID usage (page 7) → macOS virtual key code (ANSI layout positions).
+fn mac_keycode(hid: u16) -> Option<u16> {
+    const LETTERS: [u16; 26] = [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6];
+    const DIGITS: [u16; 10] = [18, 19, 20, 21, 23, 22, 26, 28, 25, 29]; // 1…9, 0
+    const F_KEYS: [u16; 12] = [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111];
+    Some(match hid {
+        0x04..=0x1D => LETTERS[(hid - 0x04) as usize],
+        0x1E..=0x27 => DIGITS[(hid - 0x1E) as usize],
+        0x28 => 36,  // Enter
+        0x29 => 53,  // Esc
+        0x2A => 51,  // Backspace
+        0x2B => 48,  // Tab
+        0x2C => 49,  // Space
+        0x2D => 27,  // -
+        0x2E => 24,  // =
+        0x2F => 33,  // [
+        0x30 => 30,  // ]
+        0x31 => 42,  // \
+        0x33 => 41,  // ;
+        0x34 => 39,  // '
+        0x35 => 50,  // `
+        0x36 => 43,  // ,
+        0x37 => 47,  // .
+        0x38 => 44,  // /
+        0x3A..=0x45 => F_KEYS[(hid - 0x3A) as usize],
+        0x4A => 115, // Home
+        0x4B => 116, // Page Up
+        0x4C => 117, // Delete (forward)
+        0x4D => 119, // End
+        0x4E => 121, // Page Down
+        0x4F => 124, // Right
+        0x50 => 123, // Left
+        0x51 => 125, // Down
+        0x52 => 126, // Up
+        _ => return None,
+    })
 }

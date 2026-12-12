@@ -13,6 +13,8 @@ pub mod c2h {
     pub const POINTER: u8 = 0x05;
     pub const SCROLL: u8 = 0x06;
     pub const AUDIO_MODE: u8 = 0x07;
+    pub const KEY_TEXT: u8 = 0x08;
+    pub const KEY: u8 = 0x09;
     pub const SEC_HELLO: u8 = 0x10;
     pub const SEC_NONCE: u8 = 0x11;
     pub const SEC_CONFIRM: u8 = 0x12;
