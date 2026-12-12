@@ -47,7 +47,7 @@ Grant Screen Recording, System Audio Recording and Accessibility to the terminal
 
 **Sound** plays on the iPad (the Mac is muted while it is connected); `--audio computer` keeps it on the Mac.
 
-**Wi-Fi:** video and audio travel over encrypted UDP with FEC (capped at 12 Mbit/s, `--wifi-bitrate`). The host listens on port 47801 and announces itself over Bonjour; pick the computer in the menu on
+**Wi-Fi:** use a 5 GHz network if you can (on 2.4 GHz the iPad's Bluetooth and Wi-Fi share the radio). Video and audio travel over encrypted UDP with FEC (capped at 12 Mbit/s, `--wifi-bitrate`). The host listens on port 47801 and announces itself over Bonjour; pick the computer in the menu on
 the iPad (it opens on its own when not connected, or with a three-finger hold). The cable always wins when
 plugged in. The first time, both sides show a six-digit code: if it
 matches, tap **Allow** on the iPad and answer `y` in the terminal (or start the host with `--pair`).
