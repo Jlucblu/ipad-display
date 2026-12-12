@@ -13,6 +13,7 @@ typedef NS_ENUM(int, TMState) {
 static const CGFloat kSlop = 10;              // pt: moving further means it is not a tap
 static const NSTimeInterval kLongPress = 0.45;
 static const NSTimeInterval kTwoTapMax = 0.3;
+static const CGFloat kDoubleTapSpread = 45; // pt: two "fingers" this close are one finger tapping twice
 static const NSTimeInterval kThreeTapMax = 0.5;
 static const NSTimeInterval kThreeHold = 0.8;
 static const CGFloat kSwipeDistance = 60; // pt the three fingers travel for a swipe
@@ -30,6 +31,7 @@ static const CGFloat kInertiaStop = 15;
     // two fingers
     NSTimeInterval _twoStart;
     CGPoint _twoStartC, _lastC;
+    CGFloat _twoSpread; // distance between the two fingers when the second landed
     BOOL _twoMoved;
     NSTimeInterval _threeStart;
     CGPoint _threeStartC;
@@ -121,6 +123,8 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
     _state = TMTwo;
     _twoStart = CACurrentMediaTime();
     _twoStartC = _lastC = [self centroid];
+    NSArray<UITouch *> *two = _touches.allObjects;
+    _twoSpread = dist([self loc:two[0]], [self loc:two[1]]);
     _twoMoved = NO;
     _vel = CGPointZero;
     _lastMoveT = _twoStart;
@@ -229,7 +233,13 @@ static CGFloat dist(CGPoint a, CGPoint b) { return hypot(a.x - b.x, a.y - b.y); 
         if (_touches.count) { _lastC = [self centroid]; break; } // one finger lifted — avoid a jump
         if (!cancelled) {
             NSTimeInterval now = CACurrentMediaTime();
-            if (!_twoMoved && now - _twoStart < kTwoTapMax) {
+            if (!_twoMoved && now - _twoStart < kTwoTapMax && _twoSpread < kDoubleTapSpread) {
+                // not two fingers but a fast double tap: the screen had not yet reported the first
+                // finger lifting when the second tap began — two left clicks make a double click
+                [self click:IPDMouseLeft at:_twoStartC];
+                [self click:IPDMouseLeft at:_twoStartC];
+                [_client log:[NSString stringWithFormat:@"two touches %.0f pt apart: taken as a double tap", _twoSpread]];
+            } else if (!_twoMoved && now - _twoStart < kTwoTapMax) {
                 [self click:IPDMouseRight at:_twoStartC];
             } else if (_twoMoved && now - _lastMoveT < 0.08 && hypot(_vel.x, _vel.y) > kInertiaMin) {
                 [self startInertia];
