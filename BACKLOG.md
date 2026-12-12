@@ -81,9 +81,13 @@
 3. ~~**Low-latency Wi-Fi transport.**~~ done 2026-12-12 (UDP). Still possible: UDP with FEC and NACK, late frames dropped instead of retransmitted,
    intra-refresh instead of large keyframes. TCP turns a 1–2 s Wi-Fi blip into a multi-second stall.
 4. ~~**On-screen keyboard**~~ done 2026-12-12.
-5. **Windows host** (IddCx virtual display, DXGI Desktop Duplication, Media Foundation, SendInput,
+5. **macOS host as an app.** Today the CLI host inherits Screen Recording, System Audio Recording and
+   Accessibility from the terminal that starts it (so the terminal holds those rights, and the host dies
+   with its window). Package it as a menu-bar app (bundle id, icon, usage descriptions, ad-hoc signed,
+   login item) so the permissions belong to "iPad Display Host" and it runs without a terminal.
+6. **Windows host** (IddCx virtual display, DXGI Desktop Duplication, Media Foundation, SendInput,
    WASAPI loopback). Required.
-6. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
+7. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
 
 ## Known issues
 - The iOS 10 keyboard covers about half the screen; the split / undocked keyboard (hold the hide key) is smaller.
