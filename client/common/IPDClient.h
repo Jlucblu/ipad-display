@@ -51,6 +51,8 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 // End the current session.
 - (void)disconnect;
 @property (nonatomic, readonly) BOOL connected;
+// A diagnostic line for the host's log (kept until a session runs if there is none).
+- (void)log:(NSString *)line;
 // Mouse events; x, y are screen fractions 0..1. Safe to call from any thread.
 - (void)sendPointer:(IPDPointerAction)action button:(IPDMouseButton)button x:(float)x y:(float)y;
 // Content offset in screen fractions; dy > 0 moves content down.

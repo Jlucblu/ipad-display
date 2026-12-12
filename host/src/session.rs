@@ -231,7 +231,8 @@ pub fn run(
         let (txc, rxc, name, key) = sec.handshake(&mut reader, &mut writer, &payload)?;
         peer = Some(key);
         udp_key = Some(txc.udp_key());
-        reader.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
+        // the iPad's Wi-Fi drops out for seconds at a time; ride that out instead of ending the session
+        reader.set_read_timeout_conn(Some(Duration::from_secs(15)))?;
         eprintln!("link: encrypted, device '{name}'");
         let mut rx = Rx { conn: reader, cipher: Some(rxc) };
         let (ty, payload) = rx.recv()?;

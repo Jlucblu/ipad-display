@@ -74,6 +74,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     volatile double _udpRetryAt; // fell back to TCP: offer UDP again at this time (0 = no retry pending)
     uint8_t _udpKey[32];
     dispatch_semaphore_t _udpDone;
+    NSMutableArray<NSString *> *_pendingLog; // @synchronized(self)
 }
 
 - (instancetype)initWithLayer:(AVSampleBufferDisplayLayer *)layer port:(uint16_t)port loopbackOnly:(BOOL)loopbackOnly {
@@ -124,15 +125,41 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     pthread_mutex_unlock(&_lock);
 }
 
-// NSLog, and the same line to the host's log (visible even over Wi-Fi without a cable).
+// NSLog, and the same line to the host's log (visible even over Wi-Fi without a cable). Lines from
+// while no session runs (reconnect attempts and their failures) are kept and sent once one starts.
 - (void)remoteLog:(NSString *)format, ... {
     va_list ap;
     va_start(ap, format);
     NSString *line = [[NSString alloc] initWithFormat:format arguments:ap];
     va_end(ap);
+    [self log:line];
+}
+
+- (void)log:(NSString *)line {
     NSLog(@"ipd: %@", line);
+    if (self.connected) {
+        [self sendLogLine:line];
+        return;
+    }
+    static NSDateFormatter *fmt;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ fmt = [NSDateFormatter new]; fmt.dateFormat = @"HH:mm:ss"; });
+    @synchronized (self) {
+        if (!_pendingLog) _pendingLog = [NSMutableArray array];
+        [_pendingLog addObject:[NSString stringWithFormat:@"[%@] %@", [fmt stringFromDate:[NSDate date]], line]];
+        if (_pendingLog.count > 40) [_pendingLog removeObjectAtIndex:0];
+    }
+}
+
+- (void)sendLogLine:(NSString *)line {
     NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
     [self send:C2H_LOG payload:d.bytes length:MIN(d.length, (NSUInteger)100)];
+}
+
+- (void)flushPendingLog {
+    NSArray *lines;
+    @synchronized (self) { lines = _pendingLog; _pendingLog = nil; }
+    for (NSString *l in lines) [self sendLogLine:[@"(earlier) " stringByAppendingString:l]];
 }
 
 - (void)sendPointer:(IPDPointerAction)action button:(IPDMouseButton)button x:(float)x y:(float)y {
@@ -291,6 +318,7 @@ static void tuneSocket(int fd) {
             freeaddrinfo(res);
         }
         if (fd < 0) {
+            [self log:[NSString stringWithFormat:@"could not reach %@:%u (%s, %@)", host, port, strerror(errno), byUser ? @"picked" : @"automatic"]];
             if (byUser) [self failed:[NSString stringWithFormat:NSLocalizedString(@"Could not reach %@.", nil), host]];
             return;
         }
@@ -401,7 +429,7 @@ static BOOL isLoopbackPeer(int fd) {
         if (![self handshake:fd tx:&tx rx:&rx hostKey:hostKey hostName:&hostName]) { close(fd); return; }
         // only a computer picked in the menu replaces a running session; a knock or an automatic
         // return to the last computer does not (the cable may have just taken over)
-        if (!byUser && self.connected) { NSLog(@"ipd: not replacing the running session"); close(fd); return; }
+        if (!byUser && self.connected) { [self log:@"not replacing the running session"]; close(fd); return; }
     }
 
     // take over: end the current session (if any) and wait until it has cleaned up
@@ -542,7 +570,7 @@ static BOOL isLoopbackPeer(int fd) {
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &normal, sizeof normal);
     if (!paired) {
         ipd_cipher_wipe(tx); ipd_cipher_wipe(rx);
-        NSLog(@"ipd: secure handshake failed or declined");
+        [self log:@"secure handshake failed or declined"];
     }
     return paired;
 }
@@ -567,9 +595,10 @@ static BOOL isLoopbackPeer(int fd) {
     [self send:C2H_HELLO payload:hello length:sizeof hello];
     _udpRetryAt = 0;
     if (secure) [self startUdpBeside:fd];
+    [self flushPendingLog];
     // the host creates the virtual display and starts capture before it sends anything: allow
     // a longer wait until the first video config, then go back to 5 s
-    struct timeval setup = {15, 0}, normal = {5, 0};
+    struct timeval setup = {15, 0}, normal = {5, 0}, wifi = {15, 0}; // Wi-Fi drops out for seconds: ride it out
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &setup, sizeof setup);
     BOOL started = NO;
 
@@ -577,7 +606,7 @@ static BOOL isLoopbackPeer(int fd) {
     uint8_t *buf = malloc(cap);
     for (;;) {
         uint8_t lenb[4];
-        if (!readFully(fd, lenb, 4)) { NSLog(@"ipd: session ended: read failed (errno %d)", errno); break; }
+        if (!readFully(fd, lenb, 4)) { [self log:[NSString stringWithFormat:@"session ended: read failed (%s)", strerror(errno)]]; break; }
         uint32_t len = rd32(lenb);
         if (len < 1 || len > (32u << 20)) { NSLog(@"ipd: session ended: bad length %u", len); break; }
         if (len > cap) { cap = len; buf = realloc(buf, cap); }
@@ -604,7 +633,7 @@ static BOOL isLoopbackPeer(int fd) {
             switch (type) {
                 case H2C_CONFIG:
                     if (_udpMedia) break; // video comes over UDP now
-                    if (!started) { started = YES; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &normal, sizeof normal); }
+                    if (!started) { started = YES; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, secure ? &wifi : &normal, sizeof normal); }
                     [self handleConfig:pl length:plen];
                     break;
                 case H2C_FRAME: if (!_udpMedia) [self handleFrame:pl length:plen]; break;

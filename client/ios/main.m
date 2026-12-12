@@ -166,7 +166,10 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
         _autoPending = YES;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             self->_autoPending = NO;
-            if (!self->_client.connected && !self->_userDisconnected) [self->_client connectToHost:host port:port byUser:NO];
+            if (!self->_client.connected && !self->_userDisconnected) {
+                [self->_client log:[NSString stringWithFormat:@"automatic return to %@", name]];
+                [self->_client connectToHost:host port:port byUser:NO];
+            }
         });
         return;
     }

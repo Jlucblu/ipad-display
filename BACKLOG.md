@@ -90,6 +90,8 @@
 7. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
 
 ## Known issues
+- The iPad 4's Wi-Fi drops out for several seconds at a time (seen: 7 s with almost nothing received).
+  Wi-Fi sessions now survive 15 s of silence and the iPad resyncs video by itself afterwards.
 - The iOS 10 keyboard covers about half the screen; the split / undocked keyboard (hold the hide key) is smaller.
 - Wi-Fi → cable switch shows a short hitch (new session waits for a keyframe); could keep both links until the first USB frame.
 - Over Wi-Fi the iPad's first connection after a pause can take a few seconds (display creation + capture start).
