@@ -8,6 +8,10 @@ pub trait Conn: Read + Write + Send {
     fn shutdown_conn(&self);
     fn set_read_timeout_conn(&self, d: Option<Duration>) -> io::Result<()>;
     fn tune(&self) {}
+    /// The remote address for network connections (None for usbmuxd).
+    fn peer_addr_conn(&self) -> Option<std::net::SocketAddr> {
+        None
+    }
 }
 
 impl Conn for TcpStream {
@@ -22,6 +26,9 @@ impl Conn for TcpStream {
     }
     fn tune(&self) {
         let _ = self.set_nodelay(true);
+    }
+    fn peer_addr_conn(&self) -> Option<std::net::SocketAddr> {
+        self.peer_addr().ok()
     }
 }
 

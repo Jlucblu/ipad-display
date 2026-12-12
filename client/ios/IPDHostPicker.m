@@ -125,6 +125,17 @@
     return idHex && [IPDSecure.shared isTrustedKeyPrefix:idHex];
 }
 
+- (void)autoConnectIfVisible {
+    if (!self.autoConnectName || self.connected) return;
+    for (NSNetService *s in _services) {
+        if ([s.name isEqualToString:self.autoConnectName] && s.hostName && s.port > 0) {
+            self.autoConnectName = nil;
+            if (self.onConnect) self.onConnect(s.hostName, (uint16_t)s.port, s.name, NO);
+            return;
+        }
+    }
+}
+
 #pragma mark - table
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return 2; }

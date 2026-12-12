@@ -148,6 +148,37 @@ impl Drop for Cipher {
     }
 }
 
+impl Cipher {
+    /// Key for UDP datagrams in this direction (see "UDP media" in PROTOCOL.md).
+    pub fn udp_key(&self) -> [u8; 32] {
+        let mut msg = b"ipd-udp/1".to_vec();
+        msg.extend_from_slice(&self.key);
+        let mut k = [0u8; 32];
+        blake2b(&mut k, &msg);
+        unsafe { ffi::crypto_wipe(msg.as_mut_ptr(), msg.len()) };
+        k
+    }
+}
+
+/// Encrypts one datagram: u64 BE seq · ciphertext · tag.
+pub fn seal_datagram(key: &[u8; 32], seq: u64, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + body.len() + TAG);
+    out.extend_from_slice(&seq.to_be_bytes());
+    out.extend_from_slice(body);
+    out.resize(8 + body.len() + TAG, 0);
+    let mut nonce = [0u8; 24];
+    nonce[..8].copy_from_slice(&seq.to_le_bytes());
+    nonce[8] = 0x75;
+    let (text, mac) = out[8..].split_at_mut(body.len());
+    unsafe {
+        ffi::crypto_aead_lock(
+            text.as_mut_ptr(), mac.as_mut_ptr(), key.as_ptr(), nonce.as_ptr(),
+            std::ptr::null(), 0, text.as_ptr(), body.len(),
+        )
+    };
+    out
+}
+
 /// Sending half of a connection, optionally encrypted.
 pub struct Tx {
     pub conn: Box<dyn Conn>,

@@ -18,6 +18,9 @@ pub mod c2h {
     pub const SEC_CONFIRM: u8 = 0x12;
     pub const IDENTITY: u8 = 0x13;
     pub const BUSY: u8 = 0x14;
+    pub const UDP: u8 = 0x15;
+    pub const UDP_OFF: u8 = 0x16;
+    pub const NACK: u8 = 0x17;
 }
 
 pub mod h2c {
@@ -33,6 +36,7 @@ pub mod h2c {
     pub const SEC_CONFIRM: u8 = 0x92;
     pub const IDENTITY: u8 = 0x93;
     pub const BUSY: u8 = 0x88;
+    pub const UDP_READY: u8 = 0x89;
 }
 
 /// Writes a message with a single write to avoid small packets.

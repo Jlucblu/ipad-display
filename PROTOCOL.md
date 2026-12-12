@@ -53,6 +53,33 @@ its keys to make the codes on both screens match. Both sides then remember the p
 After step 4 every message is encrypted: `u32 BE length` · XChaCha20-Poly1305(type ‖ payload) · 16 B tag,
 with a per-direction 24-byte nonce = u64 little-endian message counter (from 0) followed by zeros.
 
+## UDP media (network sessions)
+
+Over Wi-Fi a TCP stream turns every lost packet into a stall (everything behind it waits for the
+retransmission), so encrypted sessions move video and audio to UDP; TCP keeps control, input, pings
+and acknowledgements. USB stays on TCP.
+
+1. After HELLO the client opens a UDP socket and sends **0x15 UDP** (u16 its UDP port) over TCP.
+2. The host answers **0x89 UDP_READY** over TCP, sends a probe datagram (kind 4, empty), then video and
+   audio to the client's address and that port, starting with a keyframe.
+3. If no datagram arrives within 2 s of UDP_READY the client sends **0x16 UDP_OFF** and the host goes back to TCP.
+
+Datagram: `u64 BE seq` · XChaCha20-Poly1305(body) · 16 B tag. Key = `BLAKE2b-256("ipd-udp/1" ‖ host→client key)`,
+nonce = seq as u64 little-endian, then 0x75, then zeros. Bodies:
+
+| kind | Body |
+|---|---|
+| 1 video chunk | u32 frame_id · u16 index · u16 count · u8 flags (bit 0 keyframe, bit 1 config prefix) · u32 frame length · ≤1200 B |
+| 2 parity | the chunk header (index = first chunk of the group) · u16 chunks in group · XOR of those chunks (zero-padded), ≤1200 B |
+| 3 audio | u32 seq · PCM as in AUDIO |
+| 4 probe | — (sent once after UDP_READY) |
+
+A frame is its bytes split into chunks of 1200; each group of 10 chunks gets one parity datagram, so one
+loss per group is repaired locally. A keyframe with flag bit 1 starts with `u16 len · SPS · u16 len · PPS`.
+Missing chunks are requested with **0x17 NACK** (u32 frame_id · u16 count · count × u16 index) over TCP;
+the host keeps recent frames to resend. A frame still incomplete 150 ms after its first chunk is dropped
+and the client asks for a keyframe. Frames are shown in order; a complete keyframe skips older gaps.
+
 Gestures (tap, long press, two fingers) are recognized by the client; the host only receives mouse events,
 so an OS adapter just needs to move the cursor, press buttons and scroll.
 

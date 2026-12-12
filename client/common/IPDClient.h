@@ -23,6 +23,8 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 - (void)ipdClientSwitchRequestFrom:(NSString *)host reply:(void (^)(BOOL switchNow))reply;
 // A pairing or switch prompt is over (answered, timed out or the connection dropped): dismiss it.
 - (void)ipdClientPromptFinished;
+// A session started (over USB or the network) with this computer.
+- (void)ipdClientConnectedTo:(NSString *)host usb:(BOOL)usb;
 // An outgoing connection failed or the computer refused it.
 - (void)ipdClientConnectFailed:(NSString *)reason;
 @end

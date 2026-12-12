@@ -4,6 +4,7 @@ mod platform;
 mod protocol;
 mod secure;
 mod session;
+mod udp;
 mod usbmux;
 
 use anyhow::{bail, Context, Result};
@@ -42,6 +43,9 @@ struct Args {
     /// Bitrate, kbit/s
     #[arg(long, default_value_t = 20000)]
     bitrate: u32,
+    /// Bitrate cap over Wi-Fi, kbit/s (more fills the iPad's radio and latency climbs)
+    #[arg(long, default_value_t = 12000)]
+    wifi_bitrate: u32,
     /// Where system audio plays: the iPad (computer muted) or the computer; a three-finger tap on the iPad toggles it
     #[arg(long, value_enum, default_value = "ipad")]
     audio: protocol::AudioMode,
@@ -112,7 +116,7 @@ fn run(args: Args) -> Result<()> {
     let hub = hub::Hub::new();
     let run_session = |c: Box<dyn Conn>, link: hub::Link| {
         let secure = link == hub::Link::Net;
-        session::run(c, &make_display, &params, &audio_mode, &sec, secure, link, &hub)
+        session::run(c, &make_display, &params, &audio_mode, &sec, secure, link, &hub, args.wifi_bitrate)
     };
 
     if let Some(addr) = args.target.strip_prefix("tcp:") {

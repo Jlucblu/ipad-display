@@ -8,5 +8,7 @@
 @property (nonatomic, copy) NSString *message;  // status line under the title
 @property (nonatomic, copy) NSString *autoConnectName; // connect to this computer as soon as it appears
 - (void)startBrowsing;
+// Connects (as automatic) to autoConnectName if that computer is already listed and resolved.
+- (void)autoConnectIfVisible;
 - (void)stopBrowsing;
 @end

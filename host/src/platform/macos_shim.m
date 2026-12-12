@@ -201,6 +201,8 @@ void ipd_mac_display_destroy(void) {
     CVPixelBufferRef _lastPb;
     uint64_t _lastFrameUs;
     int _refreshes;
+    uint32_t _displayID;           // for restarting capture
+    SCStreamConfiguration *_cfg;
 }
 @end
 
@@ -289,6 +291,43 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     fprintf(stderr, "ScreenCaptureKit stopped the stream: %s\n", error.localizedDescription.UTF8String);
+    if (atomic_load(&_stopped)) return;
+    // e.g. the display was briefly reconfigured: capture it again, the encoder keeps running
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), _q, ^{ [self restartCapture:10]; });
+}
+
+- (void)restartCapture:(int)attempts {
+    if (atomic_load(&_stopped)) return;
+    [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *c, NSError *e) {
+        SCDisplay *target = nil;
+        for (SCDisplay *d in c.displays) if (d.displayID == self->_displayID) target = d;
+        dispatch_async(self->_q, ^{
+            if (atomic_load(&self->_stopped)) return;
+            if (!target) {
+                if (attempts > 1) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), self->_q, ^{ [self restartCapture:attempts - 1]; });
+                } else {
+                    fprintf(stderr, "capture: the virtual display did not come back\n");
+                }
+                return;
+            }
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
+            SCStream *st = [[SCStream alloc] initWithFilter:filter configuration:self->_cfg delegate:self];
+            NSError *addErr = nil;
+            if (![st addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self->_q error:&addErr]) {
+                fprintf(stderr, "capture restart: %s\n", addErr.localizedDescription.UTF8String);
+                return;
+            }
+            self->_stream = st;
+            [st startCaptureWithCompletionHandler:^(NSError *e3) {
+                if (e3) fprintf(stderr, "capture restart: %s\n", e3.localizedDescription.UTF8String);
+                else {
+                    fprintf(stderr, "capture restarted\n");
+                    atomic_store(&self->_forceKey, true); // the client needs a fresh keyframe
+                }
+            }];
+        });
+    }];
 }
 @end
 
@@ -359,6 +398,8 @@ void *ipd_mac_stream_start(uint32_t displayID, uint32_t w, uint32_t h, uint32_t 
         cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange; // NV12 — the encoder's native format
         cfg.queueDepth = 5;
         cfg.showsCursor = YES;
+        s->_cfg = cfg;
+        s->_displayID = displayID;
         s->_stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:s];
         NSError *addErr = nil;
         if (![s->_stream addStreamOutput:s type:SCStreamOutputTypeScreen sampleHandlerQueue:s->_q error:&addErr]) {

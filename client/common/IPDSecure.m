@@ -31,6 +31,26 @@ void ipd_x25519(uint8_t shared[32], const uint8_t sk[32], const uint8_t pk[32]) 
 void ipd_blake2b(uint8_t *out, size_t outLen, const uint8_t *msg, size_t len) { crypto_blake2b(out, outLen, msg, len); }
 void ipd_wipe(void *p, size_t n) { crypto_wipe(p, n); }
 
+void ipd_udp_key(uint8_t out[32], const uint8_t k[32]) {
+    uint8_t msg[9 + 32];
+    memcpy(msg, "ipd-udp/1", 9);
+    memcpy(msg + 9, k, 32);
+    crypto_blake2b(out, 32, msg, sizeof msg);
+    crypto_wipe(msg, sizeof msg);
+}
+
+BOOL ipd_open_datagram(const uint8_t key[32], uint8_t *dg, size_t n, uint8_t **body, size_t *bodyLen) {
+    if (n < 8 + 16 + 1) return NO;
+    uint8_t nonce[24] = {0};
+    for (int i = 0; i < 8; i++) nonce[i] = dg[7 - i]; // BE seq → LE nonce
+    nonce[8] = 0x75;
+    size_t len = n - 8 - 16;
+    if (crypto_aead_unlock(dg + 8, dg + n - 16, key, nonce, NULL, 0, dg + 8, len) != 0) return NO;
+    *body = dg + 8;
+    *bodyLen = len;
+    return YES;
+}
+
 static NSString *const kTrustedKey = @"ipd.trustedHosts"; // hex public key → computer name
 
 static NSString *hexString(const uint8_t *b, size_t n) {

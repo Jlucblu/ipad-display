@@ -19,6 +19,11 @@ void ipd_x25519(uint8_t shared[32], const uint8_t sk[32], const uint8_t pk[32]);
 void ipd_blake2b(uint8_t *out, size_t outLen, const uint8_t *msg, size_t len);
 void ipd_wipe(void *p, size_t n);
 
+// UDP media: key from the host→client key, and in-place opening of one datagram
+// (u64 BE seq · ciphertext · tag). On success *body points into dg.
+void ipd_udp_key(uint8_t out[32], const uint8_t hostToClientKey[32]);
+BOOL ipd_open_datagram(const uint8_t key[32], uint8_t *dg, size_t n, uint8_t **body, size_t *bodyLen);
+
 // This device's long-term key and the computers it trusts.
 @interface IPDSecure : NSObject
 + (instancetype)shared;

@@ -3,6 +3,21 @@
 ## Done
 
 ### 2026-12-12
+- **UDP media over Wi-Fi:** video and audio as encrypted datagrams, one XOR parity per 10 chunks, NACKs
+  for the rest, frames dropped after 150 ms instead of stalling the stream; falls back to TCP if no UDP
+  arrives. Measured: ~20 ms average, p95 30–50 ms, no multi-second stalls (TCP: stalls up to 2 s).
+- **Rate control per link:** Wi-Fi is capped at 12 Mbit/s (`--wifi-bitrate`; more fills the iPad's radio
+  and latency climbs), backs off −20% at p95 > 100 ms and climbs +20% per calm second (p95 < 50 ms).
+  Silence counts as congestion: fewer than half the frames confirmed or no PONG for 1 s backs off
+  (before, missing acks looked "calm" and the rate grew until the session timed out). Resent UDP chunks
+  are not a congestion signal (Wi-Fi loses packets at random; FEC/NACK repair that).
+- UDP fallback clock starts at the host's UDP_READY (capture setup used to trip it); a session that fell
+  back to TCP offers UDP again every 15 s.
+- **Capture restart:** if ScreenCaptureKit stops (display briefly reconfigured), capture restarts on the
+  same display and sends a fresh keyframe.
+- **Automatic return** to the last computer (remembered from any session, USB included) every 5 s while
+  disconnected, unless the user tapped "Disconnect".
+- Stats line shows link and transport: `USB · TCP`, `Wi-Fi · UDP`, `Wi-Fi · TCP`.
 - **Automatic USB / Wi-Fi** (host `--target auto`, the default): USB whenever the cable is in; the iPad can
   connect over Wi-Fi from its menu. Plugging the cable into the same computer switches over silently;
   a device reconnecting replaces its own previous session.
@@ -48,7 +63,7 @@
    not yet tested (needs a second computer with the host).
 2. **Host-initiated connection and switching.** A computer can "knock" over Wi-Fi; the iPad asks before
    switching from another computer.
-3. **Low-latency Wi-Fi transport.** UDP with FEC and NACK, late frames dropped instead of retransmitted,
+3. ~~**Low-latency Wi-Fi transport.**~~ done 2026-12-12 (UDP). Still possible: UDP with FEC and NACK, late frames dropped instead of retransmitted,
    intra-refresh instead of large keyframes. TCP turns a 1–2 s Wi-Fi blip into a multi-second stall.
 4. **On-screen keyboard** on the iPad that types into the computer.
 5. **Windows host** (IddCx virtual display, DXGI Desktop Duplication, Media Foundation, SendInput,
@@ -56,6 +71,7 @@
 6. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
 
 ## Known issues
+- Wi-Fi → cable switch shows a short hitch (new session waits for a keyframe); could keep both links until the first USB frame.
 - Over Wi-Fi the iPad's first connection after a pause can take a few seconds (display creation + capture start).
 - The Linux/Windows Bonjour path (mdns-sd) is written but not compiled yet.
 - Wi-Fi: occasional 1–2 s stalls when the iPad radio drops out (seen with RTT jumping to 100+ ms).

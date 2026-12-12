@@ -19,6 +19,9 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     IPDHostPicker *_picker;
     NSNetService *_advert; // announces this iPad as _ipad-display._tcp
     NSString *_lastStatus; // what the client last reported, to tell it apart from our own messages
+    BOOL _userDisconnected; // "Disconnect" was tapped: no automatic return until a new session
+    BOOL _autoPending;      // an automatic connection is scheduled
+    NSTimer *_retry;
     UILabel *_stats;
     IPDTouchMouse *_mouse;
     UILabel *_toast;
@@ -63,6 +66,9 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     [self.view addSubview:_picker];
     [_picker startBrowsing];
     [self advertise];
+    // while disconnected, keep trying to return to the last computer (if it is on the network)
+    __weak IPDViewController *weakSelf2 = self;
+    _retry = [NSTimer scheduledTimerWithTimeInterval:5 repeats:YES block:^(NSTimer *t) { [weakSelf2 tryAutoReturn]; }];
 
     _toast = [UILabel new];
     _toast.textColor = UIColor.whiteColor;
@@ -108,22 +114,39 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     [self.view bringSubviewToFront:_picker];
 }
 
+- (void)tryAutoReturn {
+    NSString *last = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
+    if (_client.connected || _userDisconnected || _autoPending || !last) return;
+    _picker.autoConnectName = last;
+    [_picker autoConnectIfVisible];
+}
+
+- (void)ipdClientConnectedTo:(NSString *)host usb:(BOOL)usb {
+    // remember the computer whichever way we reached it: the cable's computer is the one to return to
+    [NSUserDefaults.standardUserDefaults setObject:host forKey:kLastHostKey];
+    _userDisconnected = NO;
+}
+
 - (void)connectTo:(NSString *)host port:(uint16_t)port name:(NSString *)name byUser:(BOOL)byUser {
     if (!byUser) {
         // automatic return to the last computer: give the cable a moment to reconnect first
+        if (_autoPending) return;
+        _autoPending = YES;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            if (!self->_client.connected) [self->_client connectToHost:host port:port byUser:NO];
+            self->_autoPending = NO;
+            if (!self->_client.connected && !self->_userDisconnected) [self->_client connectToHost:host port:port byUser:NO];
         });
         return;
     }
+    _userDisconnected = NO;
     [NSUserDefaults.standardUserDefaults setObject:name forKey:kLastHostKey];
     _picker.message = [NSString stringWithFormat:NSLocalizedString(@"Connecting to %@…", nil), name];
     [_client connectToHost:host port:port byUser:YES];
 }
 
 - (void)disconnect {
-    // stay disconnected: no automatic return to this computer until the user picks one
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:kLastHostKey];
+    // stay disconnected: no automatic return until the user picks a computer or plugs in a cable
+    _userDisconnected = YES;
     _picker.autoConnectName = nil;
     [_client disconnect];
 }
@@ -211,6 +234,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     _picker.connected = NO;
     if (!ours) _picker.message = status;
     [self showPicker];
+    [self tryAutoReturn]; // the session ended: head back to the last computer (after a grace period)
 }
 
 - (void)ipdClientStats:(NSString *)stats {
