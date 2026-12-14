@@ -2,3 +2,4 @@ toolchain/
 host/target/
 client/build/
 .DS_Store
+client/install-ssh.local

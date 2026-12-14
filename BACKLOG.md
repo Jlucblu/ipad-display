@@ -4,7 +4,7 @@
 
 ### 2026-12-14
 - **Install over SSH:** `make install-ssh` in `client/` copies the IPA to a jailbroken iPad and installs it
-  with `appinst` (key login; `IPAD_SSH` / `IPAD_PORT` default to `root@192.168.1.86` / 22). Works over Wi-Fi.
+  with `appinst` (key login; set `IPAD_SSH` to the device, `IPAD_PORT` defaults to 22). Works over Wi-Fi.
 
 ### 2026-12-12
 - **Long press holds the left button** (until the finger lifts; moving drags) for apps that act while the

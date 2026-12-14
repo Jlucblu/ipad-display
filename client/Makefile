@@ -41,7 +41,10 @@ $(BUILD)/IPadDisplay.ipa: $(APP)/IPadDisplay $(APP)/Info.plist $(ICON_STAMP) $(S
 	cd $(BUILD)/ios && rm -f ../IPadDisplay.ipa && zip -qr ../IPadDisplay.ipa Payload
 
 # --- install over SSH (jailbroken iPad with OpenSSH + appinst) ---
-IPAD_SSH  ?= root@192.168.1.86
+# Point IPAD_SSH at your device: make install-ssh IPAD_SSH=root@<ipad-ip>
+# or put "IPAD_SSH = root@<ipad-ip>" in client/install-ssh.local (git-ignored).
+-include install-ssh.local
+IPAD_SSH  ?= root@your-ipad
 IPAD_PORT ?= 22
 SSH_OPTS  := -q -o BatchMode=yes -o ConnectTimeout=10
 
