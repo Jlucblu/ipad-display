@@ -342,6 +342,11 @@ impl Security {
         if self.auto_pair {
             return true;
         }
+        if crate::platform::gui() {
+            let ok = crate::platform::ask_pairing(peer, &format!("{:03} {:03}", code / 1000, code % 1000));
+            eprintln!("pairing with '{peer}' {}", if ok { "accepted" } else { "declined" });
+            return ok;
+        }
         if !io::stdin().is_terminal() {
             eprintln!("not a terminal: run with --pair to accept new devices");
             return false;

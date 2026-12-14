@@ -40,20 +40,33 @@ ideviceinstaller install client/build/IPadDisplay.ipa
 Or over the network on a jailbroken iPad with OpenSSH (key login) and `appinst`:
 `make -C client install-ssh IPAD_SSH=root@<ipad-ip>`.
 
-Open **iPad Display** on the iPad, then on the Mac:
+**Mac host as a menu-bar app** (recommended):
+
+```sh
+SIGN_ID="<code signing identity>" host/macos/make-app.sh --install
+```
+
+This builds **iPad Display Host.app**, copies it to `/Applications` and opens it. It lives in the menu bar
+(status, log, open at login, quit) and asks for Screen Recording and Accessibility on first launch;
+System Audio Recording is asked on the first connection. Pairing codes are confirmed in a dialog.
+Log: `~/Library/Logs/ipad-display/host.log`. Sign with a certificate from your keychain (a self-signed
+"Code Signing" certificate is enough): without `SIGN_ID` the app is signed ad hoc and macOS asks for the
+permissions again after every rebuild.
+
+Or run the host in a terminal (the terminal then needs those permissions):
 
 ```sh
 host/target/release/ipd-host
 ```
 
-Grant Screen Recording, System Audio Recording and Accessibility to the terminal when asked. The host reconnects automatically.
+Open **iPad Display** on the iPad. The host reconnects automatically.
 
 **Sound** plays on the iPad (the Mac is muted while it is connected); `--audio computer` keeps it on the Mac.
 
 **Wi-Fi:** use a 5 GHz network if you can (on 2.4 GHz the iPad's Bluetooth and Wi-Fi share the radio). Video and audio travel over encrypted UDP with FEC (capped at 12 Mbit/s, `--wifi-bitrate`). The host listens on port 47801 and announces itself over Bonjour; pick the computer in the menu on
 the iPad (it opens on its own when not connected, or with a three-finger hold). The cable always wins when
 plugged in. The first time, both sides show a six-digit code: if it
-matches, tap **Allow** on the iPad and answer `y` in the terminal (or start the host with `--pair`).
+matches, tap **Allow** on the iPad and **Pair** on the Mac (in a terminal: answer `y`, or start the host with `--pair`).
 After that the pair reconnects without asking. Network traffic is encrypted (X25519 + XChaCha20-Poly1305,
 [Monocypher](https://monocypher.org)); USB stays in the clear.
 

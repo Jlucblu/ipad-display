@@ -31,6 +31,58 @@ extern "C" {
     fn ipd_mac_audio_start(muted: i32, cb: AudioCb, ctx: *mut c_void, err: *mut c_char, err_len: usize) -> *mut c_void;
     fn ipd_mac_audio_set_muted(h: *mut c_void, muted: i32);
     fn ipd_mac_audio_stop(h: *mut c_void);
+    fn ipd_mac_run_app();
+    fn ipd_mac_redirect_log(path: *const c_char) -> i32;
+    fn ipd_mac_request_permissions();
+    fn ipd_mac_set_status(state: i32, device: *const c_char, link: *const c_char);
+    fn ipd_mac_ask_pairing(peer: *const c_char, code: *const c_char) -> i32;
+}
+
+fn c(s: &str) -> std::ffi::CString {
+    std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
+/// True when the binary runs from inside an .app bundle (the menu-bar app) rather than a terminal.
+pub fn is_app_bundle() -> bool {
+    std::env::current_exe().map(|p| p.to_string_lossy().contains(".app/Contents/MacOS/")).unwrap_or(false)
+}
+
+/// App mode: the log goes to ~/Library/Logs/ipad-display/host.log and macOS is asked for the
+/// permissions up front. Call on the main thread before run_app.
+pub fn start_app_mode() -> Result<()> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let log = format!("{home}/Library/Logs/ipad-display/host.log");
+    if unsafe { ipd_mac_redirect_log(c(&log).as_ptr()) } != 0 {
+        bail!("cannot open {log}");
+    }
+    super::set_gui();
+    unsafe { ipd_mac_request_permissions() };
+    Ok(())
+}
+
+/// Runs the menu-bar app on the main thread.
+pub fn run_app() -> ! {
+    unsafe { ipd_mac_run_app() };
+    std::process::exit(0)
+}
+
+/// Menu-bar status: Connected(device, link), Waiting or Error(message). No-op outside app mode.
+pub fn set_status(s: super::Status) {
+    if !super::gui() {
+        return;
+    }
+    let (state, a, b) = match s {
+        super::Status::Waiting => (0, String::new(), String::new()),
+        super::Status::Connected(d, l) => (1, d.to_string(), l.to_string()),
+        super::Status::Error(m) => (2, m.to_string(), String::new()),
+    };
+    let (a, b) = (c(&a), c(&b));
+    unsafe { ipd_mac_set_status(state, a.as_ptr(), b.as_ptr()) };
+}
+
+/// Pairing confirmation dialog (app mode); blocks until answered.
+pub fn ask_pairing(peer: &str, code: &str) -> bool {
+    unsafe { ipd_mac_ask_pairing(c(peer).as_ptr(), c(code).as_ptr()) == 1 }
 }
 
 pub fn now_us() -> u64 {

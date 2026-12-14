@@ -214,9 +214,11 @@ pub fn run(
     // (IDENTITY) and then decides whether to take this computer or stay with the current one.
     let (mut ty, mut payload) = read_msg(&mut *reader)?;
     let mut peer: Option<[u8; 32]> = None;
+    let mut device = String::from("iPad");
     if ty == c2h::IDENTITY && link == Link::Usb {
         peer = payload.get(..32).and_then(|k| k.try_into().ok());
         let name = String::from_utf8_lossy(payload.get(32..).unwrap_or_default()).into_owned();
+        device = name.clone();
         crate::protocol::write_msg(&mut *writer, h2c::IDENTITY, &[&sec.public_key(), sec.name.as_bytes()])?;
         // the iPad may ask its user first
         reader.set_read_timeout_conn(Some(Duration::from_secs(60)))?;
@@ -230,6 +232,7 @@ pub fn run(
     let (mut link_rx, link_tx, ty, payload) = if ty == c2h::SEC_HELLO {
         let (txc, rxc, name, key) = sec.handshake(&mut reader, &mut writer, &payload)?;
         peer = Some(key);
+        device = name.clone();
         udp_key = Some(txc.udp_key());
         // the iPad's Wi-Fi drops out for seconds at a time; ride that out instead of ending the session
         reader.set_read_timeout_conn(Some(Duration::from_secs(15)))?;
@@ -272,6 +275,7 @@ pub fn run(
         }
     };
     eprintln!("session ready to stream after {} ms (handshake + HELLO)", t0.elapsed().as_millis());
+    crate::platform::set_status(crate::platform::Status::Connected(&device, if link == Link::Usb { "USB" } else { "Wi-Fi" }));
     let pipe = hub.take_pipeline(&params, make_display)?;
     let (tx, rx) = sync_channel(QUEUE_DEPTH);
     pipe.sink.attach(tx);
@@ -315,7 +319,7 @@ pub fn run(
 }
 
 /// Local time as HH:MM:SS for the log, so moments the user remembers can be found.
-fn wall_clock() -> String {
+pub(crate) fn wall_clock() -> String {
     #[repr(C)]
     struct Tm {
         sec: i32, min: i32, hour: i32, mday: i32, mon: i32, year: i32, wday: i32, yday: i32, isdst: i32,

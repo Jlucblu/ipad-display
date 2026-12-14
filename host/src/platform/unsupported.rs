@@ -18,6 +18,24 @@ pub fn run_main_loop() -> ! {
     }
 }
 
+pub fn is_app_bundle() -> bool {
+    false
+}
+
+pub fn start_app_mode() -> Result<()> {
+    Ok(())
+}
+
+pub fn run_app() -> ! {
+    run_main_loop()
+}
+
+pub fn set_status(_s: super::Status) {}
+
+pub fn ask_pairing(_peer: &str, _code: &str) -> bool {
+    false
+}
+
 pub fn create_display(_o: &DisplayOptions) -> Result<Box<dyn Display>> {
     bail!("no host adapter for {} yet", std::env::consts::OS)
 }

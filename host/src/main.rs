@@ -66,22 +66,36 @@ fn parse_size(s: &str) -> Result<(u32, u32), String> {
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    // Started from "iPad Display Host.app": a menu-bar app with default settings, logging to a file.
+    let app = platform::is_app_bundle();
+    let args = if app { Args::parse_from(["ipd-host"]) } else { Args::parse() };
     if args.list {
         for d in usbmux::list_devices()? {
             println!("{}  id={}  {}", d.serial, d.id, d.connection_type);
         }
         return Ok(());
     }
-    // The main thread runs the platform run loop (macOS needs it for CGVirtualDisplay);
-    // all work happens on a separate thread.
+    if app {
+        platform::start_app_mode()?;
+        eprintln!("--- iPad Display Host {} started at {}", env!("CARGO_PKG_VERSION"), session::wall_clock());
+    }
+    // The main thread runs the platform run loop (macOS needs it for CGVirtualDisplay; the app's menu
+    // lives there too); all work happens on a separate thread.
     std::thread::spawn(move || {
         if let Err(e) = run(args) {
             eprintln!("error: {e:#}");
+            if app {
+                // keep the menu so the user can read the error and open the log
+                platform::set_status(platform::Status::Error(&format!("{e:#}")));
+                return;
+            }
             std::process::exit(1);
         }
         std::process::exit(0);
     });
+    if app {
+        platform::run_app()
+    }
     platform::run_main_loop()
 }
 

@@ -49,6 +49,7 @@ pub struct Holding<'a> {
 impl Drop for Holding<'_> {
     fn drop(&mut self) {
         *self.hub.active.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        crate::platform::set_status(crate::platform::Status::Waiting);
     }
 }
 

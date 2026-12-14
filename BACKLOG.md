@@ -3,6 +3,13 @@
 ## Done
 
 ### 2026-12-14
+- **macOS host as a menu-bar app:** `host/macos/make-app.sh --install` builds *iPad Display Host.app* (icon,
+  `LSUIElement`, signed). Screen Recording, System Audio Recording and Accessibility belong to the app, not the
+  terminal; it asks for the first two on launch. Menu: status (`Connected: iPad Legion · Wi-Fi`), grant
+  permissions, open log, open at login (`SMAppService`), quit. Pairing is confirmed in a dialog; the log goes to
+  `~/Library/Logs/ipad-display/host.log`. The same binary still runs as the CLI host from a terminal.
+  Signed with a self-signed certificate (`SIGN_ID`) the permissions survive rebuilds; ad hoc they do not.
+- Wi-Fi on 5 GHz, measured: average latency 6–20 ms, p95 20–35 ms, one lost frame per minute (2.4 GHz: ~36 ms).
 - **Install over SSH:** `make install-ssh` in `client/` copies the IPA to a jailbroken iPad and installs it
   with `appinst` (key login; set `IPAD_SSH` to the device, `IPAD_PORT` defaults to 22). Works over Wi-Fi.
 
@@ -95,10 +102,7 @@
 3. ~~**Low-latency Wi-Fi transport.**~~ done 2026-12-12 (UDP). Still possible: UDP with FEC and NACK, late frames dropped instead of retransmitted,
    intra-refresh instead of large keyframes. TCP turns a 1–2 s Wi-Fi blip into a multi-second stall.
 4. ~~**On-screen keyboard**~~ done 2026-12-12.
-5. **macOS host as an app.** Today the CLI host inherits Screen Recording, System Audio Recording and
-   Accessibility from the terminal that starts it (so the terminal holds those rights, and the host dies
-   with its window). Package it as a menu-bar app (bundle id, icon, usage descriptions, ad-hoc signed,
-   login item) so the permissions belong to "iPad Display Host" and it runs without a terminal.
+5. ~~**macOS host as an app.**~~ done 2026-12-14.
 6. **Windows host** (IddCx virtual display, DXGI Desktop Duplication, Media Foundation, SendInput,
    WASAPI loopback). Required.
 7. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
@@ -114,7 +118,7 @@
 - The iPad 4's Wi-Fi drops out for several seconds at a time (seen: 7 s with almost nothing received).
   Wi-Fi sessions now survive 15 s of silence and the iPad resyncs video by itself afterwards.
   Cause found for one case: Bluetooth headphones on the iPad share the 2.4 GHz radio with Wi-Fi; under
-  the video stream both dropped out. On a 5 GHz network both work. To re-measure latency on 5 GHz.
+  the video stream both dropped out. On a 5 GHz network both work (measured 2026-12-14: ~10 ms average).
 - The iOS 10 keyboard covers about half the screen; the split / undocked keyboard (hold the hide key) is smaller.
 - Wi-Fi → cable switch shows a short hitch (new session waits for a keyframe); could keep both links until the first USB frame.
 - Over Wi-Fi the iPad's first connection after a pause can take a few seconds (display creation + capture start).

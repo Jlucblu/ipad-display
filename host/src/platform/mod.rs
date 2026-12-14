@@ -110,12 +110,30 @@ pub trait Stream: Send + Sync {
     fn key(&self, hid: u16, mods: u8);
 }
 
+/// What the menu-bar item shows (app mode only).
+pub enum Status<'a> {
+    Waiting,
+    Connected(&'a str, &'a str),
+    Error(&'a str),
+}
+
+static GUI: AtomicBool = AtomicBool::new(false);
+
+/// Marks app mode: pairing is confirmed in a dialog, status goes to the menu bar.
+pub fn set_gui() {
+    GUI.store(true, Ordering::SeqCst);
+}
+
+pub fn gui() -> bool {
+    GUI.load(Ordering::SeqCst)
+}
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{advertise, create_display, now_us, run_main_loop, start_audio};
+pub use macos::{advertise, ask_pairing, create_display, is_app_bundle, now_us, run_app, run_main_loop, set_status, start_app_mode, start_audio};
 
 #[cfg(not(target_os = "macos"))]
 mod unsupported;
 #[cfg(not(target_os = "macos"))]
-pub use unsupported::{create_display, now_us, run_main_loop, start_audio};
+pub use unsupported::{ask_pairing, create_display, is_app_bundle, now_us, run_app, run_main_loop, set_status, start_app_mode, start_audio};
