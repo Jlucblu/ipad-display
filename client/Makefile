@@ -42,7 +42,7 @@ $(BUILD)/IPadDisplay.ipa: $(APP)/IPadDisplay $(APP)/Info.plist $(ICON_STAMP) $(S
 
 # --- install over SSH (jailbroken iPad with OpenSSH + appinst) ---
 IPAD_SSH  ?= root@192.168.1.86
-IPAD_PORT ?= 2222
+IPAD_PORT ?= 22
 SSH_OPTS  := -q -o BatchMode=yes -o ConnectTimeout=10
 
 install-ssh: $(BUILD)/IPadDisplay.ipa
