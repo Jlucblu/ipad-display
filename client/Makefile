@@ -40,6 +40,15 @@ $(BUILD)/IPadDisplay.ipa: $(APP)/IPadDisplay $(APP)/Info.plist $(ICON_STAMP) $(S
 	rm -rf $(APP)/IPadDisplay.dSYM
 	cd $(BUILD)/ios && rm -f ../IPadDisplay.ipa && zip -qr ../IPadDisplay.ipa Payload
 
+# --- install over SSH (jailbroken iPad with OpenSSH + appinst) ---
+IPAD_SSH  ?= root@192.168.1.86
+IPAD_PORT ?= 2222
+SSH_OPTS  := -q -o BatchMode=yes -o ConnectTimeout=10
+
+install-ssh: $(BUILD)/IPadDisplay.ipa
+	scp -O $(SSH_OPTS) -P $(IPAD_PORT) $< $(IPAD_SSH):/var/mobile/Downloads/IPadDisplay.ipa
+	ssh $(SSH_OPTS) -p $(IPAD_PORT) $(IPAD_SSH) appinst /var/mobile/Downloads/IPadDisplay.ipa
+
 # --- test receiver for the Mac ---
 viewer: $(BUILD)/ipd-viewer
 
@@ -51,4 +60,4 @@ $(BUILD)/ipd-viewer: macos-viewer/main.m $(DEPS)
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all ios viewer clean
+.PHONY: all ios viewer clean install-ssh

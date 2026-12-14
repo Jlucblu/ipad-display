@@ -37,6 +37,9 @@ idevicepair pair
 ideviceinstaller install client/build/IPadDisplay.ipa
 ```
 
+Or over the network on a jailbroken iPad with OpenSSH (key login) and `appinst`:
+`make -C client install-ssh IPAD_SSH=root@<ipad-ip> IPAD_PORT=22`.
+
 Open **iPad Display** on the iPad, then on the Mac:
 
 ```sh

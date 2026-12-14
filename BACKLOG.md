@@ -2,6 +2,10 @@
 
 ## Done
 
+### 2026-12-14
+- **Install over SSH:** `make install-ssh` in `client/` copies the IPA to a jailbroken iPad and installs it
+  with `appinst` (key login; `IPAD_SSH` / `IPAD_PORT` default to `root@192.168.1.86` / 2222). Works over Wi-Fi.
+
 ### 2026-12-12
 - **Long press holds the left button** (until the finger lifts; moving drags) for apps that act while the
   button is held; right click stays on the two-finger tap. Fast double taps read as two touches are
