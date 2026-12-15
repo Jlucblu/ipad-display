@@ -21,6 +21,9 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 // Another computer was connected by cable while a session runs: switch to it or keep charging only.
 // No answer within 30 s keeps the current session; without this method the cable is ignored.
 - (void)ipdClientSwitchRequestFrom:(NSString *)host reply:(void (^)(BOOL switchNow))reply;
+// Another computer knocked over Wi-Fi while a session runs: switch to it or stay.
+// No answer within 30 s stays; without this method such knocks are refused.
+- (void)ipdClientKnockFrom:(NSString *)host reply:(void (^)(BOOL switchNow))reply;
 // A pairing or switch prompt is over (answered, timed out or the connection dropped): dismiss it.
 - (void)ipdClientPromptFinished;
 // The computer's screens went to sleep (YES) or woke (NO); sent at the start of every session.

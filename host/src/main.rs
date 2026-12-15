@@ -142,8 +142,14 @@ fn run(args: Args) -> Result<()> {
                 Ok(c) => {
                     last_err.clear();
                     eprintln!("client connected");
-                    if let Err(e) = run_session(Box::new(c), hub::Link::Net) {
-                        eprintln!("session ended: {e:#}");
+                    match run_session(Box::new(c), hub::Link::Net) {
+                        Err(e) if e.downcast_ref::<session::Declined>().is_some() => {
+                            // the iPad stays with its current computer (answered, or nobody did)
+                            eprintln!("the iPad stays with its current computer — knocking again in 60 s");
+                            std::thread::sleep(Duration::from_secs(60));
+                        }
+                        Err(e) => eprintln!("session ended: {e:#}"),
+                        Ok(()) => {}
                     }
                 }
                 Err(e) => log_once(&mut last_err, format!("waiting for client: {e:#}")),

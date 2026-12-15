@@ -7,13 +7,13 @@ use crate::hub::{Hub, Link};
 use crate::secure::{Rx, Security, Tx};
 use crate::udp::{self, UdpTx};
 
-/// The iPad answered "charge only" to this computer's USB connection.
+/// The iPad answered "charge only" to this computer's USB connection, or declined a knock over Wi-Fi.
 #[derive(Debug)]
 pub struct Declined;
 
 impl std::fmt::Display for Declined {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the iPad chose charge only")
+        f.write_str("the iPad stays with its current session")
     }
 }
 
@@ -238,7 +238,13 @@ pub fn run(
         reader.set_read_timeout_conn(Some(Duration::from_secs(15)))?;
         eprintln!("link: encrypted, device '{name}'");
         let mut rx = Rx { conn: reader, cipher: Some(rxc) };
+        // the iPad may be showing another computer and ask its user first (up to 30 s)
+        rx.conn.set_read_timeout_conn(Some(Duration::from_secs(60)))?;
         let (ty, payload) = rx.recv()?;
+        rx.conn.set_read_timeout_conn(Some(Duration::from_secs(15)))?;
+        if ty == c2h::BUSY {
+            return Err(Declined.into());
+        }
         (rx, Tx { conn: writer, cipher: Some(txc) }, ty, payload)
     } else {
         if require_secure {

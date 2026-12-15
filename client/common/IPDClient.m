@@ -349,6 +349,15 @@ static BOOL writeMsg(int fd, uint8_t type, const void *p, size_t n) {
     return ok;
 }
 
+// One encrypted message with no payload (before the session's own send path exists).
+static BOOL writeSealed(int fd, IPDCipher *tx, uint8_t type) {
+    uint8_t buf[4 + 1 + 16];
+    buf[4] = type;
+    ipd_cipher_seal(tx, buf + 4, 1);
+    wr32(buf, 17);
+    return writeFully(fd, buf, sizeof buf);
+}
+
 // Reads one clear-text message; returns its payload or nil.
 static NSData *readMsg(int fd, uint8_t *type) {
     uint8_t hdr[5];
@@ -431,9 +440,27 @@ static BOOL isLoopbackPeer(int fd) {
         }
     } else {
         if (![self handshake:fd tx:&tx rx:&rx hostKey:hostKey hostName:&hostName]) { close(fd); return; }
-        // only a computer picked in the menu replaces a running session; a knock or an automatic
-        // return to the last computer does not (the cable may have just taken over)
-        if (!byUser && self.connected) { [self log:@"not replacing the running session"]; close(fd); return; }
+        pthread_mutex_lock(&_lock);
+        BOOL busy = _fd >= 0;
+        BOOL same = _hasSessionHost && memcmp(_sessionHost, hostKey, 32) == 0;
+        pthread_mutex_unlock(&_lock);
+        // A computer picked in the menu replaces a running session. An automatic return to the last
+        // computer never does (the cable may have just taken over). Another computer knocking asks
+        // first; no answer within 30 s keeps the current one, and the knocker is told so (BUSY).
+        if (!byUser && busy) {
+            BOOL take = !outgoing && !same && [self respondsToKnock] && [self ask:^(void (^reply)(BOOL)) {
+                [self.delegate ipdClientKnockFrom:hostName reply:reply];
+            } timeout:30];
+            if (!take) {
+                [self log:[NSString stringWithFormat:@"not replacing the running session (%@)", outgoing ? @"automatic return" : same ? @"same computer" : @"declined"]];
+                if (!outgoing) writeSealed(fd, &tx, C2H_BUSY);
+                ipd_cipher_wipe(&tx);
+                ipd_cipher_wipe(&rx);
+                close(fd);
+                return;
+            }
+            [self log:[NSString stringWithFormat:@"switching to %@ (knock accepted)", hostName]];
+        }
     }
 
     // take over: end the current session (if any) and wait until it has cleaned up
@@ -480,6 +507,10 @@ static BOOL isLoopbackPeer(int fd) {
         [self.delegate ipdClientStats:@""];
     });
     if (!suspended && !self.connected) [self status:NSLocalizedString(@"Waiting for host…", nil)];
+}
+
+- (BOOL)respondsToKnock {
+    return [self.delegate respondsToSelector:@selector(ipdClientKnockFrom:reply:)];
 }
 
 - (BOOL)respondsToSwitch {

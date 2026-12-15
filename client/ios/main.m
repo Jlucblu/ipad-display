@@ -258,6 +258,16 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     [self presentViewController:a animated:YES completion:nil];
 }
 
+- (void)ipdClientKnockFrom:(NSString *)host reply:(void (^)(BOOL))reply {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(@"“%@” wants to show its screen here", nil), host]
+                                                               message:NSLocalizedString(@"Switch from the current computer?", nil)
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Stay", nil) style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { reply(NO); }]];
+    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Switch", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { reply(YES); }]];
+    [self leaveDark]; // a question on a black screen would go unseen
+    [self presentViewController:a animated:YES completion:nil];
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     CGSize b = self.view.bounds.size, p = _picker.bounds.size;
