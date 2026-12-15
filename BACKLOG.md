@@ -222,11 +222,40 @@
    through the CPU (PipeWire SHM → our buffer → OpenGL); DMA-BUF frames from PipeWire imported into OpenGL,
    with the cursor drawn there, would save the copies (~3 ms). Laptops without NVIDIA still use VA-API.
 
-9. **Battery life (autonomy).** Measure how fast the iPad drains over Wi-Fi (on battery) and over the
-   cable (does it still charge under load?), and what the host costs a laptop on battery (CPU / energy
-   impact of capture + encode). Then look at what to cut: frames on a static screen (capture already
-   delivers only changes; check the encoder and the 100 ms pings), the Wi-Fi radio kept awake by pings,
-   decode and display on the iPad, brightness. Goal: numbers first, then the cheapest wins.
+9. **Battery life: frequent polling.** Every periodic wake-up costs battery on both sides; check each one,
+   measure (Energy Impact on the Mac, battery drain on the iPad over an hour), then slow down or make
+   event-driven what does not need to be frequent. Inventory (2026-12-15):
+   - *iPad:* the screen never sleeps while the app is open (`idleTimerDisabled` stays on even with no
+     session, e.g. sitting in the computer list); PONG for every ping (10/s); the Wi-Fi radio is kept awake
+     on purpose by those pings; automatic-return timer every 3 s even while connected; continuous Bonjour
+     browsing in the computer list; FRAME_SHOWN for every frame.
+   - *Mac host, always:* usbmuxd device list every 300 ms even with no iPad (a notification from usbmuxd —
+     `Listen` — would replace it); expire loop every 1 s.
+   - *Mac host, per session:* writer loop wakes every 20 ms; pings and the sleep check 10/s each; audio
+     loop 100 ms; capture tick timer every 50 ms (`IPDStream tick`, also while the display lingers);
+     HiDPI mode check every 1 s while a virtual display exists.
+   - *Safety net:* a Bonjour look (2–3 s) every 4 s for up to 10 minutes after a lost Wi-Fi session.
+   Ideas: let the iPad screen sleep when no session runs; pings every 250–500 ms on USB (only Wi-Fi needs
+   them to keep the radio up) and an adaptive rate on Wi-Fi; event-driven USB detection; stop the 3 s timer
+   while connected; FRAME_SHOWN batched or every Nth frame.
+
+10. **Bottlenecks between host and client** (measured 2026-12-15, seconds with ≥ 20 fps: USB 48 min,
+    Wi-Fi 51 min). USB: latency median 8.7 ms (90%: 10.3), p95 17 ms, capture + encode 6.1 ms, RTT 1.9 ms,
+    28 lost frames. Wi-Fi: 16.4 ms (90%: 30.4), p95 55 ms, capture + encode 5.8 ms, RTT 5.4 ms (90%: 30),
+    544 lost frames (one per ~6 s); video median 2.5 Mbit/s. In order:
+    1. *Measure what is not measured* — probably the largest share of real latency: the wait for the Mac's
+       compositor before capture and for the iPad's refresh after decode (up to 16.7 ms each at 60 Hz), the
+       iPad 4's decode time (decode with VTDecompressionSession to time it), touch → photon.
+    2. *USB: capture + encode is ~70% of the measured latency* (6 of 8.7 ms; transfer 1–2 ms). Capture at
+       the stream size (1664×1248) instead of scaling from 2048×1536; slice encoding so the transfer starts
+       before the frame is done; large frames (keyframes, full-screen changes) make the 17 ms tail.
+    3. *Wi-Fi: the iPad 4 radio (802.11n, one antenna)* makes the tail. Free air time: **audio is
+       uncompressed PCM, a constant 1.5 Mbit/s — about 40% of the Wi-Fi traffic** at the median video rate;
+       AAC-ELD or Opus would need 64–128 kbit/s. Intra-refresh instead of keyframes (no bursts). Fewer pings
+       if the radio stays awake anyway (see 9).
+    4. *Input over Wi-Fi rides TCP*: one lost packet delays every touch behind it; measure, move to UDP with
+       resend if it shows.
+    5. *A6X decoder limit (H.264 level 4.2)*: not latency, but sharpness — 1664×1248 stretched to 2048×1536.
 
 ## Known issues
 - Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays
