@@ -143,14 +143,14 @@ fn run(args: Args) -> Result<()> {
     };
     let params = platform::StreamParams { width: ew & !1, height: eh & !1, fps: args.fps, bitrate_kbps: args.bitrate };
 
-    let audio_mode = std::sync::atomic::AtomicU8::new(args.audio as u8);
+    session::AUDIO_SWITCH.set(args.audio);
     // lives as long as the process; the menu asks it whether a device is paired
     let sec: &'static secure::Security = Box::leak(Box::new(secure::Security::load(args.name.clone(), args.pair)?));
     knock::set_security(sec);
     let hub = hub::Hub::new();
     let run_session = |c: Box<dyn Conn>, link: hub::Link| {
         let secure = link == hub::Link::Net;
-        session::run(c, &make_display, &params, &audio_mode, sec, secure, link, &hub, args.wifi_bitrate)
+        session::run(c, &make_display, &params, sec, secure, link, &hub, args.wifi_bitrate)
     };
 
     if let Some(addr) = args.target.strip_prefix("tcp:") {

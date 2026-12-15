@@ -360,6 +360,19 @@ pub extern "C" fn ipd_rust_knock(addr: *const c_char, port: u16, name: *const c_
     crate::knock::request(crate::knock::Knock { addr: from_c(addr), port, name: from_c(name) });
 }
 
+/// Where system audio plays (0 computer, 1 iPad), for the menu's check marks.
+#[no_mangle]
+pub extern "C" fn ipd_rust_audio_mode() -> u8 {
+    crate::session::AUDIO_SWITCH.get() as u8
+}
+
+/// The menu switched where audio plays: a running session applies it and tells the iPad, otherwise
+/// the next session starts with it.
+#[no_mangle]
+pub extern "C" fn ipd_rust_set_audio_mode(mode: u8) {
+    crate::session::AUDIO_SWITCH.set(crate::protocol::AudioMode::from_u8(mode));
+}
+
 /// 1 if a device announcing this id is paired with this computer.
 #[no_mangle]
 pub extern "C" fn ipd_rust_is_paired(id: *const c_char) -> i32 {

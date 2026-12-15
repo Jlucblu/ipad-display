@@ -21,6 +21,8 @@ static NSString *gLogPath;
 extern void ipd_rust_knock(const char *addr, uint16_t port, const char *name);
 extern int ipd_rust_is_paired(const char *id);
 extern void ipd_rust_my_id(char *buf, size_t len);
+extern uint8_t ipd_rust_audio_mode(void);
+extern void ipd_rust_set_audio_mode(uint8_t mode);
 
 /// Sends stdout and stderr to the log file (the host's messages go to stderr); keeps one old file.
 int ipd_mac_redirect_log(const char *path) {
@@ -59,6 +61,7 @@ void ipd_mac_request_permissions(void) {
 @property(strong) NSMenuItem *login;
 @property(strong) NSMenuItem *permissions;
 @property(strong) NSMenuItem *showOn;
+@property(strong) NSMenuItem *soundIpad, *soundComputer;
 @property(strong) NSNetServiceBrowser *browser;
 @property(strong) NSMutableArray<NSNetService *> *ipads; // iPads announcing _ipad-display._tcp
 @property(strong) NSMutableDictionary<NSString *, NSData *> *txt; // latest TXT record per iPad name
@@ -87,6 +90,12 @@ static IPDMenu *gMenu;
     self.showOn = [m addItemWithTitle:T(@"Show on iPad", @"Показать на iPad") action:nil keyEquivalent:@""];
     self.showOn.submenu = [NSMenu new];
     self.showOn.submenu.autoenablesItems = NO;
+    [m addItem:NSMenuItem.separatorItem];
+    // where the sound plays (the iPad has the same switch); kept for the next session too
+    self.soundIpad = [m addItemWithTitle:T(@"Sound on iPad", @"Звук на iPad") action:@selector(soundToIpad) keyEquivalent:@""];
+    self.soundIpad.target = self;
+    self.soundComputer = [m addItemWithTitle:T(@"Sound on This Computer", @"Звук на компьютере") action:@selector(soundToComputer) keyEquivalent:@""];
+    self.soundComputer.target = self;
     [m addItem:NSMenuItem.separatorItem];
     NSMenuItem *log = [m addItemWithTitle:T(@"Open Log", @"Открыть журнал") action:@selector(openLog) keyEquivalent:@""];
     log.target = self;
@@ -214,12 +223,18 @@ static NSString *ipv4(NSNetService *s) {
     [self fillShowOn];
     for (NSNetService *s in self.ipads) if (!s.addresses.count) [s resolveWithTimeout:5]; // a late or failed resolve
     self.permissions.hidden = [self allGranted];
+    BOOL ipad = ipd_rust_audio_mode() == 1;
+    self.soundIpad.state = ipad ? NSControlStateValueOn : NSControlStateValueOff;
+    self.soundComputer.state = ipad ? NSControlStateValueOff : NSControlStateValueOn;
     if (@available(macOS 13.0, *)) {
         self.login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
     } else {
         self.login.hidden = YES;
     }
 }
+
+- (void)soundToIpad { ipd_rust_set_audio_mode(1); }
+- (void)soundToComputer { ipd_rust_set_audio_mode(0); }
 
 - (void)openPermissions {
     NSString *pane = !CGPreflightScreenCaptureAccess() ? @"Privacy_ScreenCapture" : @"Privacy_Accessibility";

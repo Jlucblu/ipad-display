@@ -296,10 +296,42 @@ impl Stats {
     }
 }
 
+/// Where system audio plays, kept across sessions. The client (AUDIO_MODE) and the computer's menu both
+/// switch it; the running session applies a switch and tells the client (AUDIO_STATE).
+pub struct AudioSwitch {
+    mode: AtomicU8,
+    generation: std::sync::atomic::AtomicU64,
+}
+
+impl AudioSwitch {
+    pub const fn new(mode: AudioMode) -> Self {
+        AudioSwitch { mode: AtomicU8::new(mode as u8), generation: std::sync::atomic::AtomicU64::new(0) }
+    }
+    pub fn set(&self, mode: AudioMode) {
+        self.mode.store(mode as u8, Ordering::SeqCst);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+    pub fn get(&self) -> AudioMode {
+        AudioMode::from_u8(self.mode.load(Ordering::SeqCst))
+    }
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+    /// True once per switch since `seen` (a switch to the same mode counts: the client waits for an answer).
+    fn changed(&self, seen: &mut u64) -> bool {
+        let g = self.generation();
+        let c = g != *seen;
+        *seen = g;
+        c
+    }
+}
+
+pub static AUDIO_SWITCH: AudioSwitch = AudioSwitch::new(AudioMode::Computer);
+
 /// System audio for one session: starts/stops capture as the mode changes.
 struct Audio<'a> {
     wanted: bool,
-    mode: &'a AtomicU8,
+    mode: &'a AudioSwitch,
     tx: SyncSender<AudioPacket>,
     capture: Mutex<Option<Box<dyn AudioCapture>>>,
 }
@@ -307,7 +339,7 @@ struct Audio<'a> {
 impl Audio<'_> {
     /// Applies the current mode and returns what is actually in effect.
     fn apply(&self) -> AudioMode {
-        let mode = AudioMode::from_u8(self.mode.load(Ordering::SeqCst));
+        let mode = self.mode.get();
         let mut cap = self.capture.lock().unwrap();
         if !self.wanted || mode == AudioMode::Computer {
             *cap = None; // dropping the capture unmutes the computer
@@ -335,7 +367,6 @@ pub fn run(
     conn: Box<dyn Conn>,
     make_display: &dyn Fn() -> Result<Box<dyn Display>>,
     base: &StreamParams,
-    audio_mode: &AtomicU8,
     sec: &Security,
     require_secure: bool,
     link: Link,
@@ -457,7 +488,8 @@ pub fn run(
     eprintln!("stream: {}x{} @ {} fps, {} kbit/s", params.width, params.height, params.fps, params.bitrate_kbps);
 
     let (atx, arx) = sync_channel::<AudioPacket>(AUDIO_QUEUE_DEPTH);
-    let audio = Audio { wanted: hello.wants_audio, mode: audio_mode, tx: atx, capture: Mutex::new(None) };
+    let audio = Audio { wanted: hello.wants_audio, mode: &AUDIO_SWITCH, tx: atx, capture: Mutex::new(None) };
+    let mut audio_seen = AUDIO_SWITCH.generation(); // applied just below: later switches come from the writer
     if hello.wants_audio {
         let m = audio.apply();
         send(&writer, h2c::AUDIO_STATE, &[&[m as u8]])?;
@@ -482,7 +514,7 @@ pub fn run(
             r
         });
         let inp = sc.spawn(|| input_loop(&media, stream, &stats, &writer, &alive));
-        let res = writer_loop(&writer, rx, sink, stream, &stats, &alive, &params, hello.russian, &udp, wifi_kbps);
+        let res = writer_loop(&writer, rx, sink, stream, &stats, &alive, &params, hello.russian, &udp, wifi_kbps, &audio, &mut audio_seen);
         alive.store(false, Ordering::SeqCst);
         writer.lock().unwrap().conn.shutdown_conn();
         let rres = rd.join().unwrap_or_else(|_| bail!("reader thread panicked"));
@@ -653,6 +685,8 @@ fn writer_loop(
     client_ru: bool,
     udp: &Mutex<Option<UdpTx>>,
     wifi_kbps: u32,
+    audio: &Audio,
+    audio_seen: &mut u64,
 ) -> Result<()> {
     let mut config: Option<(Vec<u8>, Vec<u8>)> = None; // latest SPS/PPS, prefixed to keyframes over UDP
     let mut udp_sock: Option<std::net::UdpSocket> = None; // paced sending happens outside the lock
@@ -683,6 +717,12 @@ fn writer_loop(
                 asleep = Some(a);
             }
             next_power = now + 100_000;
+        }
+        if AUDIO_SWITCH.changed(audio_seen) {
+            // switched on the iPad or in the computer's menu: apply here, tell the iPad what is in effect
+            let m = audio.apply();
+            eprintln!("audio mode: {m:?}");
+            send(w, h2c::AUDIO_STATE, &[&[m as u8]])?;
         }
         if now >= next_ping {
             send(
@@ -951,10 +991,7 @@ fn reader_loop(
                 stream.key(hid, mods);
             }
             c2h::AUDIO_MODE if !p.is_empty() => {
-                audio.mode.store(AudioMode::from_u8(p[0]) as u8, Ordering::SeqCst);
-                let m = audio.apply();
-                eprintln!("audio mode: {m:?}");
-                send(w, h2c::AUDIO_STATE, &[&[m as u8]])?;
+                audio.mode.set(AudioMode::from_u8(p[0])); // the writer applies it and answers
             }
             _ => {}
         }
@@ -1125,6 +1162,19 @@ mod tests {
         assert_eq!(g.update(9_010_000, 9_005_000), Some(Silence::Ended));
         assert!(!g.silent());
         assert_eq!(g.update(9_020_000, 9_005_000), None);
+    }
+
+    #[test]
+    fn audio_switch_reports_each_change_once() {
+        let s = AudioSwitch::new(AudioMode::Computer);
+        let mut seen = s.generation();
+        assert!(!s.changed(&mut seen));
+        s.set(AudioMode::Ipad); // from the menu
+        assert_eq!(s.get(), AudioMode::Ipad);
+        assert!(s.changed(&mut seen));
+        assert!(!s.changed(&mut seen));
+        s.set(AudioMode::Ipad); // the iPad asks for what is already set: it still wants an answer
+        assert!(s.changed(&mut seen));
     }
 
     #[test]

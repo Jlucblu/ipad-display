@@ -309,7 +309,8 @@
        1–3: they may change the picture a lot.
     7. *Each loss costs a whole keyframe* (a burst that causes more loss) — intra-refresh / slices, see 10.3.
 
-12. **Sound switch in the desktop app.** Where the sound plays (iPad / computer) can only be changed on
+12. ~~**Sound switch in the desktop app.**~~ done 2026-12-15 for the macOS menu ("Sound on iPad" / "Sound on
+    This Computer", also between sessions); Linux and Windows when they get a menu. Where the sound plays (iPad / computer) can only be changed on
     the iPad today (C2H AUDIO_MODE). Add it to the host's menu (macOS menu bar; Linux and Windows when they
     get one) for the running session: the host applies the mode and sends H2C AUDIO_STATE (exists: today
     the reply to AUDIO_MODE), so the iPad's switch shows the same state.

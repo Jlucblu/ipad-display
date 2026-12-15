@@ -30,7 +30,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x84 | STATS | UTF-8 line for the overlay, in the client's language |
 | 0x85 | AUDIO_CONFIG | u32 sample rate · u8 channels — sent before the first AUDIO and on change |
 | 0x86 | AUDIO | PCM, signed 16-bit **little-endian**, interleaved (~5 ms per message) |
-| 0x87 | AUDIO_STATE | u8 audio mode now in effect (reply to AUDIO_MODE, and once after HELLO) |
+| 0x87 | AUDIO_STATE | u8 audio mode now in effect (reply to AUDIO_MODE, once after HELLO, and when the computer's menu switches it) |
 | 0x8B | INPUT_UDP | — input datagrams from the client arrive (see UDP input); sent once per UDP setup |
 | 0x8A | SLEEP | u8 1 = the computer's screens are asleep (or the computer is going to sleep), 0 = awake. Sent after HELLO and on every change; the client goes dark and lets the iPad lock itself, and its next touch sends WAKE instead of a click |
 
