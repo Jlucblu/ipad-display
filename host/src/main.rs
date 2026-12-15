@@ -189,6 +189,7 @@ fn run(args: Args) -> Result<()> {
             let knocks = knock::channel();
             let hub_ref = &hub;
             sc.spawn(move || knock::serve(knocks, hub_ref, run_session));
+            sc.spawn(move || knock::safety_net(hub_ref));
             sc.spawn(move || {
                 for c in listener.incoming().flatten() {
                     let peer = c.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();

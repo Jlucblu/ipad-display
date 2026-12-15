@@ -111,7 +111,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 }
 
 // TXT record for computers that list iPads: id = this iPad's key prefix (paired or not), at / atn = the
-// computer shown now (its id and name), absent when free.
+// computer shown now (its id and name), absent when free; auto=1 when free and not disconnected by the
+// user: the last computer may then knock by itself if the automatic return did not bring it back.
 - (void)updateAdvert {
     if (!_advert) return;
     uint8_t sk[32], pk[32];
@@ -124,6 +125,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     if (at) {
         t[@"at"] = [at dataUsingEncoding:NSUTF8StringEncoding];
         t[@"atn"] = [(_picker.connectedName ?: @"") dataUsingEncoding:NSUTF8StringEncoding];
+    } else if (!_userDisconnected) {
+        t[@"auto"] = [@"1" dataUsingEncoding:NSUTF8StringEncoding];
     }
     [_advert setTXTRecordData:[NSNetService dataFromTXTRecordDictionary:t]];
 }
@@ -253,6 +256,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
         return;
     }
     _userDisconnected = NO;
+    [self updateAdvert];
     [NSUserDefaults.standardUserDefaults setObject:name forKey:kLastHostKey];
     _picker.message = [NSString stringWithFormat:NSLocalizedString(@"Connecting to %@…", nil), name];
     [_client connectToHost:host port:port byUser:YES];
@@ -261,6 +265,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 - (void)disconnect {
     // stay disconnected: no automatic return until the user picks a computer or plugs in a cable
     _userDisconnected = YES;
+    [self updateAdvert];
     _picker.autoConnectName = nil;
     [_client disconnect];
 }

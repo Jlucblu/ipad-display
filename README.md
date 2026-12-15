@@ -81,7 +81,7 @@ two-finger pan — scroll · three-finger tap — switch sound between iPad and 
 ## Linux host (GNOME on Wayland)
 
 Uses Mutter's own D-Bus APIs (virtual monitor, input), PipeWire for capture and GStreamer for H.264
-(VA-API on AMD/Intel, x264 otherwise). No root and no portal dialogs; the iPad connects over Wi-Fi.
+(NVENC on NVIDIA, VA-API on AMD/Intel, x264 otherwise; `IPD_ENCODER=nv|va|x264` picks one). No root and no portal dialogs; the iPad connects over Wi-Fi.
 
 ```sh
 sudo apt install libpipewire-0.3-dev libspa-0.2-dev gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-pipewire

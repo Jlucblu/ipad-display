@@ -3,6 +3,18 @@
 ## Done
 
 ### 2026-12-15
+- **Linux: NVENC on NVIDIA** — capture + encode 12–14 ms → 6.7 ms (p95 7.4–9 ms), measured with
+  `ipd-probe` over loopback at 60 fps. The Radeon 680M's VA-API encoder alone took ~9 ms a frame at
+  1664×1248; NVENC takes ~2.5 ms. The frame goes `glupload → glcolorconvert → glcolorscale` (OpenGL on
+  the NVIDIA card, where GNOME renders too) into `nvh264enc` (p1, ultra-low-latency, no B-frames).
+  Bitrate changes apply in place (no keyframe). Order: NVENC, VA-API, x264; `IPD_ENCODER=nv|va|x264`
+  overrides; if NVENC fails the host switches to VA-API for the rest of its run. To check on the iPad.
+- **Safety net for reconnects** (host: Linux; client): when a Wi-Fi session ends without the iPad leaving
+  for another computer, and the iPad has not come back by itself after 10 s, the host knocks on it
+  (every 10 s, up to 10 minutes). The iPad announces `auto=1` in its TXT record while it is free and its
+  user did not tap Disconnect; the host knocks only then (older clients never announce it). The host finds
+  iPads through mdns-sd (`platform::find_ipads`); on macOS that function is a stub for now. Not tested on
+  the device yet (needs the new client).
 - **The iPad sleeps with the computer** (macOS): when the Mac's screens sleep (idle, Sleep) or the Mac goes
   to sleep, the host sends SLEEP; the iPad goes black at minimum brightness and may auto-lock. The first
   touch wakes the Mac's screens (WAKE → `IOPMAssertionDeclareUserActivity`) instead of clicking; waking the
@@ -166,9 +178,8 @@
 
 1. ~~**"Switch / Charge only"**~~ tested 2026-12-15 (Mac + Linux).
 2. ~~**Host-initiated connection and switching**~~ done 2026-12-15 (knock, question on the iPad, "Show on
-   iPad" in the Mac menu). Left: a safety net for reconnects — a host with no session knocks on the last
-   iPad by itself (seen 2026-12-15: an iPad that missed its automatic return was brought back this way);
-   needs the client to refuse knocks after the user tapped "Disconnect".
+   iPad" in the Mac menu). Safety net for reconnects done on Linux (see Done); macOS still has to feed
+   `platform::find_ipads` from the menu's Bonjour browser.
 3. ~~**Low-latency Wi-Fi transport.**~~ done 2026-12-12 (UDP). Still possible: UDP with FEC and NACK, late frames dropped instead of retransmitted,
    intra-refresh instead of large keyframes. TCP turns a 1–2 s Wi-Fi blip into a multi-second stall.
 4. ~~**On-screen keyboard**~~ done 2026-12-12.
@@ -178,9 +189,9 @@
 7. ~~**Linux host**~~ done 2026-12-15 for GNOME on Wayland. Other compositors (KDE, wlroots) would need
    their own virtual-output and input paths.
 
-8. **Linux capture latency.** Capture + encode takes 12–13 ms (USB total ~15 ms vs 3–9 ms on the Mac): the
-   frame is copied through the CPU (PipeWire SHM → our buffer → GStreamer) and scaled from 2560×1920. Could
-   take DMA-BUF frames from PipeWire straight into VA-API and draw the cursor on the GPU.
+8. **Linux capture latency.** ~~12–13 ms~~ 6.7 ms with NVENC (2026-12-15). Left: the frame is still copied
+   through the CPU (PipeWire SHM → our buffer → OpenGL); DMA-BUF frames from PipeWire imported into OpenGL,
+   with the cursor drawn there, would save the copies (~3 ms). Laptops without NVIDIA still use VA-API.
 
 ## Known issues
 - Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays
