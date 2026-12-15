@@ -282,7 +282,10 @@
     2. ~~*Client: more patience for keyframes.*~~ done 2026-12-15 (to check on the device). They get the same 150 ms and 3 NACKs as a small frame while
        being tens of times larger, so they fall into a burst most often and the cycle starts over. Wait
        ~400–500 ms and NACK more while a keyframe is the newest frame.
-    3. *Host: rate control mistakes a radio burst for congestion.* Every keyframe request counts as a
+    3. ~~*Host: rate control mistakes a radio burst for congestion.*~~ done 2026-12-15 (to check on the device):
+       on Wi-Fi congestion is a rising RTT (window median vs. the lowest of the last 30 s), a host queue
+       overflow or silence; lost frames with a low RTT hold the rate (a mild cut if they go on, not below half
+       the cap). Also seen 17:42–17:44: at 2 Mbit/s repairs kept p95 at 50–100 ms, which never counted as calm. Every keyframe request counts as a
        drop; the rate fell to 2 Mbit/s for 40+ s and the losses went on (only a blurry picture). Tell them
        apart: bursty loss with a low RTT → keep the rate (or a mild cut, quick recovery).
     4. *Host: no video into silence.* During the 15 s blackout it sent 58 fps. After ~1 s without a PONG

@@ -32,7 +32,7 @@ impl std::fmt::Display for Left {
 
 impl std::error::Error for Left {}
 use anyhow::{bail, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::Mutex;
@@ -48,6 +48,12 @@ const PING_INTERVAL_US: u64 = 100_000;
 
 /// Adaptive bitrate: back off fast when frames pile up, creep back up when the link is calm.
 /// Over USB the link never congests, so it simply stays at the maximum.
+///
+/// Wi-Fi tells congestion from radio bursts by the RTT: a queue (ours, the router's, the iPad's) slows the
+/// pings down with the video, while a burst of interference loses packets and leaves the pings fast. Lost
+/// frames with a low RTT only hold the rate (a mild cut if they go on, never below half the cap): cutting
+/// it does not stop interference, it only blurs the picture. Latency alone is not a signal on Wi-Fi either:
+/// NACK repairs push p95 to 50–100 ms on a link with spare room.
 struct RateControl {
     max: u32,
     cur: u32,
@@ -59,18 +65,43 @@ struct RateControl {
     backoff: u32,
     grow: u32,
     calm_needed: u32,
+    /// Wi-Fi: RTT medians of the last windows (the baseline is their minimum) and which of the last
+    /// windows lost a frame
+    wifi: bool,
+    rtts: VecDeque<f64>,
+    losses: VecDeque<bool>,
 }
 
 impl RateControl {
     const MIN_KBPS: u32 = 2000;
+    /// Wi-Fi: the RTT baseline is the lowest window median over this many seconds
+    const RTT_BASE_SECS: usize = 30;
+    /// median RTT this far above the baseline is a queue; with a p95 above `congested_ms` a smaller rise is
+    const QUEUE_MS: f64 = 40.0;
+    const SLOW_QUEUE_MS: f64 = 15.0;
+    /// lost frames in at least LOSS_SECS of the last LOSS_WINDOW seconds cost a mild cut
+    const LOSS_WINDOW: usize = 8;
+    const LOSS_SECS: usize = 4;
 
     fn new(max: u32) -> Self {
-        RateControl { max, cur: max, calm: 0, congested_ms: 80.0, calm_ms: 35.0, backoff: 70, grow: 15, calm_needed: 2 }
+        RateControl {
+            max,
+            cur: max,
+            calm: 0,
+            congested_ms: 80.0,
+            calm_ms: 35.0,
+            backoff: 70,
+            grow: 15,
+            calm_needed: 2,
+            wifi: false,
+            rtts: VecDeque::new(),
+            losses: VecDeque::new(),
+        }
     }
 
     fn for_wifi(max: u32) -> Self {
         // Wi-Fi blips are frequent and short: back off gently and climb back quickly
-        RateControl { congested_ms: 100.0, calm_ms: 50.0, backoff: 80, grow: 20, calm_needed: 1, ..Self::new(max) }
+        RateControl { congested_ms: 100.0, calm_ms: 50.0, backoff: 80, grow: 20, calm_needed: 1, wifi: true, ..Self::new(max) }
     }
 
     /// Called once per second with the window just measured; returns a new target if it changed.
@@ -80,7 +111,9 @@ impl RateControl {
         }
         // silence is congestion too: few frames confirmed, or pings no longer answered
         let starving = w.acked * 2 < w.frames || w.pong_age_ms > 1000.0;
-        let next = if w.dropped > 0 || w.p95_ms > self.congested_ms || starving {
+        let next = if self.wifi && w.rtt_ms > 0.0 {
+            self.wifi_next(w, starving)
+        } else if w.dropped > 0 || w.overflow > 0 || w.p95_ms > self.congested_ms || starving {
             self.calm = 0;
             (self.cur * self.backoff / 100).max(Self::MIN_KBPS)
         } else if w.p95_ms < self.calm_ms {
@@ -96,17 +129,61 @@ impl RateControl {
         self.cur = next;
         Some(next)
     }
+
+    fn wifi_next(&mut self, w: Window, starving: bool) -> u32 {
+        self.rtts.push_back(w.rtt_ms);
+        if self.rtts.len() > Self::RTT_BASE_SECS {
+            self.rtts.pop_front();
+        }
+        self.losses.push_back(w.dropped > 0);
+        if self.losses.len() > Self::LOSS_WINDOW {
+            self.losses.pop_front();
+        }
+        let base = self.rtts.iter().copied().fold(f64::INFINITY, f64::min);
+        let queue = w.rtt_ms - base;
+        let congested = starving
+            || w.overflow > 0
+            || queue > Self::QUEUE_MS
+            || (w.p95_ms > self.congested_ms && queue > Self::SLOW_QUEUE_MS);
+        if congested {
+            self.calm = 0;
+            (self.cur * self.backoff / 100).max(Self::MIN_KBPS)
+        } else if w.dropped > 0 {
+            self.calm = 0;
+            if self.losses.iter().filter(|&&l| l).count() >= Self::LOSS_SECS {
+                (self.cur * 90 / 100).max(self.max / 2).min(self.cur)
+            } else {
+                self.cur
+            }
+        } else {
+            self.calm += 1;
+            if self.calm >= self.calm_needed { (self.cur * (100 + self.grow) / 100).min(self.max) } else { self.cur }
+        }
+    }
+}
+
+/// Median of RTT samples in µs, as ms (the upper one of an even count); 0 without samples.
+fn median_ms(v: &mut Vec<u64>) -> f64 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_unstable();
+    v[v.len() / 2] as f64 / 1000.0
 }
 
 #[derive(Default)]
 struct Stats {
     inflight: HashMap<u32, u64>,
     rtt_us: u64,
+    /// every RTT measured in this window, µs
+    rtts: Vec<u64>,
     latency: Vec<u64>,
     encode: Vec<u64>,
     frames: u32,
     bytes: u64,
     dropped: u32,
+    /// frames the host itself dropped because the socket fell behind
+    overflow: u32,
     /// current encoder target, kbit/s
     target_kbps: u32,
     /// "USB" or "Wi-Fi", shown first in the overlay
@@ -124,10 +201,14 @@ struct Window {
     frames: u32,
     p95_ms: f64,
     dropped: u32,
+    /// the host's queue to the socket overflowed
+    overflow: u32,
     /// frames the client confirmed in this window
     acked: u32,
     /// time since the last PONG, ms
     pong_age_ms: f64,
+    /// median RTT of the window, ms (0: no pong came back)
+    rtt_ms: f64,
 }
 
 impl Stats {
@@ -156,7 +237,11 @@ impl Stats {
             "{link} · {transport} · {fps} fps  {mbps:.1}/{tgt:.0} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
         );
         let pong_age_ms = if self.last_pong_us == 0 { 0.0 } else { now_us().saturating_sub(self.last_pong_us) as f64 / 1000.0 };
-        self.last = Window { frames: self.frames, p95_ms: p95, dropped: self.dropped, acked: self.acked, pong_age_ms };
+        let rtt_ms = median_ms(&mut self.rtts);
+        self.rtts.clear();
+        self.last =
+            Window { frames: self.frames, p95_ms: p95, dropped: self.dropped, overflow: self.overflow, acked: self.acked, pong_age_ms, rtt_ms };
+        self.overflow = 0;
         self.acked = 0;
         let s = (en.clone(), if client_ru { ru } else { en });
         self.latency.clear();
@@ -521,10 +606,12 @@ fn writer_loop(
                     // a frame was dropped on overflow — the stream is broken for the decoder until a keyframe
                     waiting_key = true;
                     stream.request_keyframe();
-                    stats.lock().unwrap().dropped += 1;
+                    let mut s = stats.lock().unwrap();
+                    s.dropped += 1;
+                    s.overflow += 1;
                 }
                 if waiting_key && !keyframe {
-                    stats.lock().unwrap().dropped += 1;
+                    stats.lock().unwrap().dropped += 1; // shown in the overlay; rate control counted the overflow
                     continue;
                 }
                 waiting_key = false;
@@ -613,6 +700,8 @@ fn reader_loop(
                 let mut s = stats.lock().unwrap();
                 let now = now_us();
                 s.rtt_us = now.saturating_sub(sent);
+                let rtt = s.rtt_us;
+                s.rtts.push(rtt);
                 s.last_pong_us = now;
             }
             c2h::KEYFRAME_REQ => {
@@ -718,7 +807,7 @@ mod tests {
     use super::*;
 
     fn w(frames: u32, p95_ms: f64, dropped: u32) -> Window {
-        Window { frames, p95_ms, dropped, acked: frames, pong_age_ms: 100.0 }
+        Window { frames, p95_ms, dropped, acked: frames, pong_age_ms: 100.0, ..Default::default() }
     }
 
     #[test]
@@ -768,11 +857,103 @@ mod tests {
         assert!(secs <= 14, "2 → 20 Mbit/s took {secs} s");
     }
 
+    /// A Wi-Fi second: the client lost `lost` frames, pongs came back in `rtt_ms` (median)
+    fn wf(p95_ms: f64, lost: u32, rtt_ms: f64) -> Window {
+        Window { frames: 35, p95_ms, dropped: lost, acked: 35, pong_age_ms: 100.0, rtt_ms, ..Default::default() }
+    }
+
+    /// 17:42:47–17:44:21 on 2026-12-15: radio bursts (a lost frame every few seconds, repairs pushing p95 to
+    /// 50–400 ms) while pings came back in 4–8 ms. The old controller sat at 2 Mbit/s for 2.5 minutes.
+    #[test]
+    fn wifi_radio_bursts_with_a_low_rtt_keep_the_rate() {
+        let mut rc = RateControl::for_wifi(12000);
+        for _ in 0..10 {
+            rc.update(wf(30.0, 0, 6.0)); // calm baseline
+        }
+        let bursts = [
+            (408.9, 2), (252.2, 3), (239.2, 2), (146.3, 1), (211.9, 0), (227.4, 1), (214.1, 0), (174.8, 0),
+            (218.1, 1), (232.8, 1), (295.5, 1), (231.9, 1), (363.6, 2), (93.7, 0), (48.2, 0), (81.0, 0),
+            (133.7, 0), (154.6, 1), (232.3, 0), (265.5, 2), (88.0, 0), (79.5, 0), (70.7, 0), (59.8, 0),
+        ];
+        let mut lowest = rc.cur;
+        for (i, &(p95, lost)) in bursts.iter().enumerate() {
+            rc.update(wf(p95, lost, if i % 7 == 0 { 9.0 } else { 5.0 }));
+            lowest = lowest.min(rc.cur);
+        }
+        assert!(lowest >= 6000, "fell to {lowest} kbit/s on bursts with a low RTT");
+        // repairs keep p95 at 50–100 ms once the bursts stop: still no congestion, back to the cap quickly
+        let mut secs = 0;
+        while rc.cur < 12000 {
+            rc.update(wf(80.0, 0, 6.0));
+            secs += 1;
+            assert!(secs <= 5, "stuck at {} kbit/s", rc.cur);
+        }
+    }
+
+    #[test]
+    fn wifi_rising_rtt_is_congestion() {
+        let mut rc = RateControl::for_wifi(12000);
+        for _ in 0..10 {
+            rc.update(wf(30.0, 0, 6.0));
+        }
+        // a queue builds up: pings slow down with the video, frames are not lost yet
+        assert_eq!(rc.update(wf(140.0, 0, 70.0)), Some(9600));
+        assert_eq!(rc.update(wf(120.0, 0, 55.0)), Some(7680));
+        // high latency with a moderately raised RTT counts too
+        assert_eq!(rc.update(wf(150.0, 0, 25.0)), Some(6144));
+        // a single slow pong among fast ones does not move the median: not congestion
+        assert_eq!(rc.update(wf(40.0, 0, 7.0)), Some(7372));
+        // the baseline is a minimum over the last half-minute, so a long queue does not become "normal"
+        for _ in 0..20 {
+            rc.update(wf(200.0, 0, 90.0));
+        }
+        assert_eq!(rc.cur, RateControl::MIN_KBPS);
+    }
+
+    #[test]
+    fn wifi_steady_loss_cuts_gently_and_not_below_half() {
+        let mut rc = RateControl::for_wifi(12000);
+        for _ in 0..10 {
+            rc.update(wf(30.0, 0, 6.0));
+        }
+        // one lost frame: hold, do not cut
+        assert_eq!(rc.update(wf(200.0, 1, 6.0)), None);
+        assert_eq!(rc.cur, 12000);
+        // a loss nearly every second for a minute: a mild cut, but never into the blur zone
+        for _ in 0..60 {
+            rc.update(wf(200.0, 2, 6.0));
+        }
+        assert!(rc.cur < 12000, "a loss every second should cost something");
+        assert!(rc.cur >= 6000, "fell to {} kbit/s on loss alone", rc.cur);
+    }
+
+    #[test]
+    fn wifi_host_queue_overflow_is_congestion() {
+        let mut rc = RateControl::for_wifi(12000);
+        rc.update(wf(30.0, 0, 6.0));
+        let w = Window { overflow: 1, ..wf(30.0, 0, 6.0) };
+        assert_eq!(rc.update(w), Some(9600));
+    }
+
+    #[test]
+    fn wifi_without_rtt_samples_falls_back_to_latency() {
+        // no pong in the window (rtt 0) but pongs not overdue either: judge by p95 as before
+        let mut rc = RateControl::for_wifi(12000);
+        assert_eq!(rc.update(wf(300.0, 0, 0.0)), Some(9600));
+    }
+
+    #[test]
+    fn median_of_rtt_samples() {
+        assert_eq!(median_ms(&mut vec![]), 0.0);
+        assert_eq!(median_ms(&mut vec![5000, 400_000, 6000]), 6.0);
+        assert_eq!(median_ms(&mut vec![8000, 4000]), 8.0);
+    }
+
     #[test]
     fn silence_counts_as_congestion() {
         let mut rc = RateControl::for_wifi(12000);
         // frames go out but none are confirmed and the latency sample is empty: back off, never grow
-        let silent = Window { frames: 24, p95_ms: 0.0, dropped: 0, acked: 0, pong_age_ms: 2500.0 };
+        let silent = Window { frames: 24, p95_ms: 0.0, dropped: 0, acked: 0, pong_age_ms: 2500.0, ..Default::default() };
         assert_eq!(rc.update(silent), Some(9600));
         assert_eq!(rc.update(silent), Some(7680));
     }
