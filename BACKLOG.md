@@ -257,6 +257,39 @@
        resend if it shows.
     5. *A6X decoder limit (H.264 level 4.2)*: not latency, but sharpness — 1664×1248 stretched to 2048×1536.
 
+11. **Wi-Fi drop-outs and stalls: shorten them, do not fight them** (logs 2026-12-15 04:45–07:07).
+    Findings:
+    - Session ends: a cable pulled (normal); 05:31:50 the iPad went silent both ways for 15 s at
+      12 Mbit/s and 59 fps (radio blackout, session timed out); 05:33:22 and ~07:01:30 the iPad closed the
+      socket after a second or two in the background (`display layer failed: Operation Interrupted` on
+      return).
+    - 07:02:34–07:03:25: 137 lost frames and 12 one-second resyncs **at 2 Mbit/s with RTT 4–10 ms** — not
+      a lack of bandwidth but bursts of total loss (0.5–1 s) that FEC and the 3 NACKs (all within ~100 ms)
+      cannot repair. Earlier session: 149 lost frames, 14 resyncs in 46 min, 90% of the time at the
+      10–12 Mbit/s cap.
+    - Environment: the Mac is on Wi-Fi too (each packet crosses the air twice: Mac → router → iPad); AWDL
+      is active (channel hopping for AirDrop / Universal Control — left as it is, by decision); another
+      network shares channel 36. Not ours to fix, but our code makes each burst look much longer:
+    In order:
+    1. *Client: no chain of waits after a loss.* While it waits for a keyframe it still waits 150 ms for
+       each following incomplete frame in turn (6 frames ≈ 0.9 s, then the 1 s watchdog) — the one-second
+       freezes in the log. On a loss drop all incomplete non-key frames at once and wait only for a
+       keyframe. Small, the largest gain.
+    2. *Client: more patience for keyframes.* They get the same 150 ms and 3 NACKs as a small frame while
+       being tens of times larger, so they fall into a burst most often and the cycle starts over. Wait
+       ~400–500 ms and NACK more while a keyframe is the newest frame.
+    3. *Host: rate control mistakes a radio burst for congestion.* Every keyframe request counts as a
+       drop; the rate fell to 2 Mbit/s for 40+ s and the losses went on (only a blurry picture). Tell them
+       apart: bursty loss with a low RTT → keep the rate (or a mild cut, quick recovery).
+    4. *Host: no video into silence.* During the 15 s blackout it sent 58 fps. After ~1 s without a PONG
+       send only pings; on the first PONG send a keyframe.
+    5. *Client: a short trip to the background ends the session.* Keep the socket for a few seconds with
+       `beginBackgroundTask` (no video while in the background); a glance at another app no longer
+       reconnects.
+    6. *The 12 Mbit/s Wi-Fi cap may be too high for the iPad 4* — try 8 Mbit/s and compare, but only after
+       1–3: they may change the picture a lot.
+    7. *Each loss costs a whole keyframe* (a burst that causes more loss) — intra-refresh / slices, see 10.3.
+
 ## Known issues
 - Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays
   to capture" and does not list the virtual display while asleep; the restart gave up after 3 s. It now
