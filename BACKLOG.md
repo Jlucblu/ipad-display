@@ -296,8 +296,8 @@
 
 12. **Sound switch in the desktop app.** Where the sound plays (iPad / computer) can only be changed on
     the iPad today (C2H AUDIO_MODE). Add it to the host's menu (macOS menu bar; Linux and Windows when they
-    get one) for the running session: the host applies the mode and tells the iPad, so both show the same
-    state (needs an H2C message or an echo of AUDIO_MODE — see PROTOCOL.md).
+    get one) for the running session: the host applies the mode and sends H2C AUDIO_STATE (exists: today
+    the reply to AUDIO_MODE), so the iPad's switch shows the same state.
 
 ## Known issues
 - Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays
