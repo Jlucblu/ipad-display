@@ -46,8 +46,9 @@ struct Args {
     /// Bitrate, kbit/s
     #[arg(long, default_value_t = 20000)]
     bitrate: u32,
-    /// Bitrate cap over Wi-Fi, kbit/s (more fills the iPad's radio and latency climbs)
-    #[arg(long, default_value_t = 12000)]
+    /// Bitrate cap over Wi-Fi, kbit/s (more fills the iPad's radio and latency climbs; 12000 was the cap
+    /// until 2026-12-15, 8000 leaves the 802.11n single-antenna radio air time for repairs and input)
+    #[arg(long, default_value_t = 8000)]
     wifi_bitrate: u32,
     /// Where system audio plays: the iPad (computer muted) or the computer; a three-finger tap on the iPad toggles it
     #[arg(long, value_enum, default_value = "ipad")]

@@ -305,7 +305,8 @@
        Meanwhile the host sees no FRAME_SHOWN and backs off to 2 Mbit/s (climbs back in ~10 s; see 4). Keep the socket for a few seconds with
        `beginBackgroundTask` (no video while in the background); a glance at another app no longer
        reconnects.
-    6. *The 12 Mbit/s Wi-Fi cap may be too high for the iPad 4* — try 8 Mbit/s and compare, but only after
+    6. ~~*The 12 Mbit/s Wi-Fi cap may be too high for the iPad 4*~~ cap lowered to 8 Mbit/s 2026-12-15
+       (`--wifi-bitrate` sets it; to compare on the device: lost frames, p95, picture). — try 8 Mbit/s and compare, but only after
        1–3: they may change the picture a lot.
     7. *Each loss costs a whole keyframe* (a burst that causes more loss) — intra-refresh / slices, see 10.3.
 
