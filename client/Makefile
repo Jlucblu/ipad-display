@@ -4,7 +4,7 @@ BUILD   := build
 CFLAGS  := -fobjc-arc -O2 -g -Wall -Wno-unused-parameter -Icommon -I../third_party/monocypher -Werror=unguarded-availability
 MONO    := ../third_party/monocypher
 DEPS    := common/IPDClient.m common/IPDClient.h common/IPDAudioPlayer.m common/IPDAudioPlayer.h \
-           common/IPDSecure.m common/IPDSecure.h $(MONO)/monocypher.c
+           common/IPDSecure.m common/IPDSecure.h common/IPDReassembly.c common/IPDReassembly.h $(MONO)/monocypher.c
 APP     := $(BUILD)/ios/Payload/IPadDisplay.app
 
 all: ios viewer
@@ -22,7 +22,7 @@ $(ICON_STAMP): ios/icon/make_icon.swift
 
 $(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h ios/IPDHostPicker.m ios/IPDHostPicker.h ios/IPDKeyboard.m ios/IPDKeyboard.h $(DEPS)
 	@mkdir -p $(APP)
-	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m ios/IPDHostPicker.m ios/IPDKeyboard.m common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m $(MONO)/monocypher.c -o $@ \
+	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m ios/IPDHostPicker.m ios/IPDKeyboard.m common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c $(MONO)/monocypher.c -o $@ \
 		-framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework CoreGraphics -framework AudioToolbox
 
 $(APP)/Info.plist: ios/Info.plist
@@ -57,10 +57,20 @@ viewer: $(BUILD)/ipd-viewer
 
 $(BUILD)/ipd-viewer: macos-viewer/main.m $(DEPS)
 	@mkdir -p $(BUILD)
-	$(CC) -target $(shell uname -m)-apple-macos12.0 $(CFLAGS) macos-viewer/main.m common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m $(MONO)/monocypher.c -o $@ \
+	$(CC) -target $(shell uname -m)-apple-macos12.0 $(CFLAGS) macos-viewer/main.m common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c $(MONO)/monocypher.c -o $@ \
 		-framework Cocoa -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework AudioToolbox
+
+# --- tests (on the Mac, under AddressSanitizer + UBSan; ASan reports exit with 86) ---
+TEST_FLAGS := -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Icommon -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+
+test: $(BUILD)/test_reassembly
+	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_reassembly $(T)
+
+$(BUILD)/test_reassembly: tests/test_reassembly.c common/IPDReassembly.c common/IPDReassembly.h
+	@mkdir -p $(BUILD)
+	$(CC) $(TEST_FLAGS) tests/test_reassembly.c common/IPDReassembly.c -o $@
 
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all ios viewer clean install-ssh
+.PHONY: all ios viewer clean install-ssh test

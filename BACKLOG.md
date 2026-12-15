@@ -271,11 +271,15 @@
       is active (channel hopping for AirDrop / Universal Control — left as it is, by decision); another
       network shares channel 36. Not ours to fix, but our code makes each burst look much longer:
     In order:
-    1. *Client: no chain of waits after a loss.* While it waits for a keyframe it still waits 150 ms for
+    0. *Found while writing the tests:* waiting for a keyframe, the client sent a request for **every** P-frame
+       that arrived (60/s): the host made frame after frame a keyframe and counted every request as a lost
+       frame — part of why the rate fell to 2 Mbit/s. Also two heap overflows in the reassembly (one frame
+       with contradicting headers). Fixed with 1–2 (2026-12-15, `client/tests`, `make -C client test`).
+    1. ~~*Client: no chain of waits after a loss.*~~ done 2026-12-15 (to check on the device). While it waits for a keyframe it still waits 150 ms for
        each following incomplete frame in turn (6 frames ≈ 0.9 s, then the 1 s watchdog) — the one-second
        freezes in the log. On a loss drop all incomplete non-key frames at once and wait only for a
        keyframe. Small, the largest gain.
-    2. *Client: more patience for keyframes.* They get the same 150 ms and 3 NACKs as a small frame while
+    2. ~~*Client: more patience for keyframes.*~~ done 2026-12-15 (to check on the device). They get the same 150 ms and 3 NACKs as a small frame while
        being tens of times larger, so they fall into a burst most often and the cycle starts over. Wait
        ~400–500 ms and NACK more while a keyframe is the newest frame.
     3. *Host: rate control mistakes a radio burst for congestion.* Every keyframe request counts as a

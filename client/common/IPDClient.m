@@ -1,6 +1,7 @@
 #import "IPDClient.h"
 #import "IPDAudioPlayer.h"
 #import "IPDSecure.h"
+#import "IPDReassembly.h"
 #import <CoreMedia/CoreMedia.h>
 #import <QuartzCore/QuartzCore.h>
 #include <sys/socket.h>
@@ -47,6 +48,14 @@ static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t
 static void wr16(uint8_t *p, uint16_t v) { p[0] = v >> 8; p[1] = v & 0xff; }
 static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0xff; p[2] = (v >> 8) & 0xff; p[3] = v & 0xff; }
 
+@interface IPDClient ()
+- (void)send:(uint8_t)type payload:(const uint8_t *)p length:(size_t)n;
+- (void)remoteLog:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
+- (void)deliverFrame:(uint32_t)frameId flags:(uint8_t)flags data:(const uint8_t *)d length:(size_t)len;
+- (void)sendNack:(uint32_t)frameId missing:(const uint16_t *)missing count:(uint16_t)count;
+- (void)streamLost;
+@end
+
 @implementation IPDClient {
     AVSampleBufferDisplayLayer *_layer;
     uint16_t _port;
@@ -64,7 +73,8 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     IPDCipher _tx;            // lock
     IPDCipher _rx;            // session thread only
     CMVideoFormatDescriptionRef _fmt; // session thread only
-    BOOL _waitKey;
+    IPDKeyWait _keyWait; // under _keyLock: the TCP reader and the UDP thread both decode
+    pthread_mutex_t _keyLock;
     BOOL _firstShown; // session thread: log the first frame handed to the display
     IPDAudioPlayer *_audio;
     // UDP media (network sessions): while _udpMedia is set, video arrives on the UDP thread only
@@ -86,6 +96,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
         _listenFd = -1;
         _maxFps = 60;
         pthread_mutex_init(&_lock, NULL);
+        pthread_mutex_init(&_keyLock, NULL);
         pthread_cond_init(&_cond, NULL);
         _audio = [IPDAudioPlayer new];
     }
@@ -631,7 +642,9 @@ static BOOL isLoopbackPeer(int fd) {
 
 // The session loop: HELLO, then video, audio and control until the connection ends.
 - (void)serve:(int)fd {
-    _waitKey = YES;
+    pthread_mutex_lock(&_keyLock);
+    _keyWait.waiting = YES;
+    pthread_mutex_unlock(&_keyLock);
     _firstShown = NO;
     if (_fmt) { CFRelease(_fmt); _fmt = NULL; }
     pthread_mutex_lock(&_lock);
@@ -730,64 +743,21 @@ static BOOL isLoopbackPeer(int fd) {
 
 #pragma mark - UDP media (network sessions; see PROTOCOL.md)
 
-#define UDP_CHUNK 1200
-#define UDP_GROUP 10
-#define UDP_SLOTS 32
-#define UDP_MAX_CHUNKS 4096
-static const double kNackAfter = 0.020;   // ask for missing chunks after this long
-static const double kNackEvery = 0.040;
-static const double kGiveUpAfter = 0.150; // then drop the frame and wait for a keyframe
-
-typedef struct {
-    BOOL used;
-    uint32_t frameId;
-    uint16_t count, have;
-    uint8_t flags;
-    uint32_t length;
-    uint8_t *got, *data, *parity, *parityGot;
-    uint16_t *parityLen;
-    double firstAt, nackAt;
-    int nacks;
-} IPDUdpFrame;
-
-
-static void slotReset(IPDUdpFrame *s, uint32_t id, uint16_t count, uint8_t flags, uint32_t length, double t) {
-    free(s->got); free(s->data); free(s->parity); free(s->parityGot); free(s->parityLen);
-    uint16_t groups = (count + UDP_GROUP - 1) / UDP_GROUP;
-    *s = (IPDUdpFrame){.used = YES, .frameId = id, .count = count, .flags = flags, .length = length, .firstAt = t};
-    s->got = calloc(count, 1);
-    s->data = calloc(count, UDP_CHUNK);
-    s->parity = calloc(groups, UDP_CHUNK);
-    s->parityGot = calloc(groups, 1);
-    s->parityLen = calloc(groups, sizeof(uint16_t));
+// Reassembly lives in IPDReassembly.c (tested in client/tests); these bridge it to the session.
+static void udpDeliver(void *ctx, uint32_t frameId, uint8_t flags, const uint8_t *data, size_t length) {
+    [(__bridge IPDClient *)ctx deliverFrame:frameId flags:flags data:data length:length];
 }
-
-static void slotFree(IPDUdpFrame *s) {
-    free(s->got); free(s->data); free(s->parity); free(s->parityGot); free(s->parityLen);
-    memset(s, 0, sizeof *s);
+static void udpNack(void *ctx, uint32_t frameId, const uint16_t *missing, uint16_t count) {
+    [(__bridge IPDClient *)ctx sendNack:frameId missing:missing count:count];
 }
-
-static size_t chunkLen(const IPDUdpFrame *s, uint16_t i) {
-    return i + 1 < s->count ? UDP_CHUNK : s->length - (size_t)(s->count - 1) * UDP_CHUNK;
+static void udpKeyframeRequest(void *ctx) {
+    [(__bridge IPDClient *)ctx send:C2H_KEYFRAME_REQ payload:NULL length:0];
 }
-
-// One missing chunk in a group plus its parity: rebuild it by XOR.
-static void slotRepair(IPDUdpFrame *s, uint16_t group) {
-    uint16_t first = group * UDP_GROUP, n = MIN(UDP_GROUP, s->count - first), missing = UINT16_MAX, lost = 0;
-    if (!s->parityGot[group]) return;
-    for (uint16_t i = first; i < first + n; i++) if (!s->got[i]) { missing = i; lost++; }
-    if (lost != 1) return;
-    uint8_t *dst = s->data + (size_t)missing * UDP_CHUNK;
-    size_t plen = s->parityLen[group];
-    memcpy(dst, s->parity + (size_t)group * UDP_CHUNK, plen);
-    for (uint16_t i = first; i < first + n; i++) {
-        if (i == missing) continue;
-        const uint8_t *src = s->data + (size_t)i * UDP_CHUNK;
-        size_t len = MIN(chunkLen(s, i), plen);
-        for (size_t k = 0; k < len; k++) dst[k] ^= src[k];
-    }
-    s->got[missing] = 1;
-    s->have++;
+static void udpLost(void *ctx) {
+    [(__bridge IPDClient *)ctx streamLost];
+}
+static void udpLog(void *ctx, const char *message) {
+    [(__bridge IPDClient *)ctx remoteLog:@"%s", message];
 }
 
 - (void)startUdpBeside:(int)tcp {
@@ -831,30 +801,27 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
     ipd_wipe(_udpKey, 32);
 }
 
-- (void)sendNackFor:(IPDUdpFrame *)s {
+- (void)sendNack:(uint32_t)frameId missing:(const uint16_t *)missing count:(uint16_t)count {
     uint8_t p[6 + 2 * 48];
-    uint16_t n = 0;
-    for (uint16_t i = 0; i < s->count && n < 48; i++) {
-        if (s->got[i]) continue;
-        wr16(p + 6 + 2 * n, i);
-        n++;
-    }
+    uint16_t n = MIN(count, 48);
     if (!n) return;
-    wr32(p, s->frameId);
+    wr32(p, frameId);
     wr16(p + 4, n);
+    for (uint16_t i = 0; i < n; i++) wr16(p + 6 + 2 * i, missing[i]);
     [self send:C2H_NACK payload:p length:6 + 2 * n];
 }
 
-- (void)deliverSlot:(IPDUdpFrame *)s {
-    const uint8_t *d = s->data;
-    size_t len = s->length;
-    if (s->flags & 2) { // keyframe with SPS/PPS in front
-        if (len < 4) return;
-        size_t spsLen = rd16(d);
-        if (len < 2 + spsLen + 2) return;
-        size_t ppsLen = rd16(d + 2 + spsLen);
-        size_t cfgLen = 4 + spsLen + ppsLen;
-        if (len < cfgLen) return;
+- (void)streamLost {
+    pthread_mutex_lock(&_keyLock);
+    _keyWait.waiting = YES;
+    pthread_mutex_unlock(&_keyLock);
+}
+
+- (void)deliverFrame:(uint32_t)frameId flags:(uint8_t)flags data:(const uint8_t *)d length:(size_t)len {
+    if (flags & 2) { // keyframe with SPS/PPS in front
+        const uint8_t *sps, *pps;
+        size_t spsLen, ppsLen, cfgLen;
+        if (!ipd_split_config(d, len, &sps, &spsLen, &pps, &ppsLen, &cfgLen)) return;
         uint8_t *cfg = malloc(4 + cfgLen); // handleConfig wants u16 w · u16 h · sets
         memset(cfg, 0, 4);
         memcpy(cfg + 4, d, cfgLen);
@@ -863,22 +830,20 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
         d += cfgLen; len -= cfgLen;
     }
     uint8_t *frame = malloc(5 + len); // handleFrame wants u32 frame_id · u8 flags · AVCC
-    wr32(frame, s->frameId);
-    frame[4] = s->flags & 1;
+    wr32(frame, frameId);
+    frame[4] = flags & 1;
     memcpy(frame + 5, d, len);
     [self handleFrame:frame length:5 + len];
     free(frame);
 }
 
 - (void)udpLoop:(int)fd {
-    IPDUdpFrame *slots = calloc(UDP_SLOTS, sizeof *slots);
+    IPDReasm *reasm = ipd_reasm_new((IPDReasmSink){(__bridge void *)self, udpDeliver, udpNack, udpKeyframeRequest, udpLost, udpLog}, nowSec());
     uint8_t key[32];
     memcpy(key, _udpKey, 32);
     uint8_t dg[2048];
-    BOOL haveNext = NO, haveAudio = NO, anything = NO;
-    uint32_t next = 0, lastAudio = 0;
-    double nextSince = nowSec(), lastDelivered = nowSec(), lastResync = 0;
-    uint32_t videoSeen = 0; // video datagrams since the last frame went to the screen
+    BOOL haveAudio = NO, anything = NO;
+    uint32_t lastAudio = 0;
 
     while (!_udpStop) {
         ssize_t n = recv(fd, dg, sizeof dg, 0);
@@ -886,39 +851,14 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
         uint8_t *b; size_t bl;
         if (n > 0 && ipd_open_datagram(key, dg, (size_t)n, &b, &bl)) {
             anything = YES;
-            if (b[0] == 3 && bl > 5) { // audio: play in order, skip duplicates and late ones
+            if (bl > 5 && b[0] == 3) { // audio: play in order, skip duplicates and late ones
                 uint32_t seq = rd32(b + 1);
                 if (!haveAudio || (int32_t)(seq - lastAudio) > 0) {
                     haveAudio = YES; lastAudio = seq;
                     if (_audioEnabled) [_audio push:b + 5 length:bl - 5];
                 }
-            } else if ((b[0] == 1 && bl > 14) || (b[0] == 2 && bl > 16)) {
-                videoSeen++;
-                uint32_t id = rd32(b + 1), length = rd32(b + 10);
-                uint16_t idx = rd16(b + 5), count = rd16(b + 7);
-                uint8_t flags = b[9];
-                BOOL old = haveNext && (int32_t)(id - next) < 0;
-                if (!old && count && count <= UDP_MAX_CHUNKS && idx < count && length <= (uint32_t)count * UDP_CHUNK) {
-                    IPDUdpFrame *s = &slots[id % UDP_SLOTS];
-                    if (!s->used || s->frameId != id) slotReset(s, id, count, flags, length, t);
-                    if (b[0] == 1) {
-                        if (!s->got[idx]) {
-                            memcpy(s->data + (size_t)idx * UDP_CHUNK, b + 14, MIN(bl - 14, UDP_CHUNK));
-                            s->got[idx] = 1;
-                            s->have++;
-                        }
-                        slotRepair(s, idx / UDP_GROUP);
-                    } else {
-                        uint16_t g = idx / UDP_GROUP;
-                        if (!s->parityGot[g]) {
-                            size_t plen = MIN(bl - 16, UDP_CHUNK);
-                            memcpy(s->parity + (size_t)g * UDP_CHUNK, b + 16, plen);
-                            s->parityLen[g] = (uint16_t)plen;
-                            s->parityGot[g] = 1;
-                        }
-                        slotRepair(s, g);
-                    }
-                }
+            } else {
+                ipd_reasm_datagram(reasm, b, bl, t);
             }
         } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
             break;
@@ -936,68 +876,9 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
             }
             continue;
         }
-
-        // deliver complete frames in order; a complete keyframe jumps over older gaps
-        for (;;) {
-            IPDUdpFrame *best = NULL;
-            for (int i = 0; i < UDP_SLOTS; i++) {
-                IPDUdpFrame *s = &slots[i];
-                if (!s->used || s->have < s->count) continue;
-                if (haveNext && s->frameId == next) { best = s; break; }
-                if ((s->flags & 1) && (!haveNext || (int32_t)(s->frameId - next) > 0) &&
-                    (!best || (int32_t)(s->frameId - best->frameId) > 0)) best = s;
-            }
-            if (!best) break;
-            if (haveNext && best->frameId != next) {
-                for (int i = 0; i < UDP_SLOTS; i++) // drop everything older than the keyframe
-                    if (slots[i].used && (int32_t)(slots[i].frameId - best->frameId) < 0) slotFree(&slots[i]);
-            }
-            [self deliverSlot:best];
-            next = best->frameId + 1;
-            haveNext = YES;
-            nextSince = t;
-            lastDelivered = t;
-            videoSeen = 0;
-            slotFree(best);
-        }
-
-        // watchdog: video keeps arriving but nothing reached the screen for a second — whatever
-        // tangled the reassembly, start over from the next keyframe
-        if (videoSeen > 30 && t - lastDelivered > 1.0 && t - lastResync > 1.0) {
-            int used = 0;
-            for (int i = 0; i < UDP_SLOTS; i++) if (slots[i].used) used++;
-            [self remoteLog:@"UDP: %u datagrams but no frame shown for %.1f s (next %u, %d slots) — resync", videoSeen, t - lastDelivered, next, used];
-            for (int i = 0; i < UDP_SLOTS; i++) slotFree(&slots[i]);
-            haveNext = NO;
-            _waitKey = YES;
-            [self send:C2H_KEYFRAME_REQ payload:NULL length:0];
-            lastResync = t;
-            videoSeen = 0;
-        }
-
-        // ask for missing chunks; give up on a frame that is too late
-        BOOL newer = NO;
-        for (int i = 0; i < UDP_SLOTS; i++) {
-            IPDUdpFrame *s = &slots[i];
-            if (!s->used) continue;
-            if (haveNext && (int32_t)(s->frameId - next) > 0) newer = YES;
-            if (s->have < s->count && t - s->firstAt > kNackAfter && s->nacks < 3 && (s->nacks == 0 || t - s->nackAt > kNackEvery)) {
-                [self sendNackFor:s];
-                s->nacks++;
-                s->nackAt = t;
-            }
-        }
-        if (haveNext && newer && t - nextSince > kGiveUpAfter) {
-            IPDUdpFrame *s = &slots[next % UDP_SLOTS];
-            if (s->used && s->frameId == next) slotFree(s);
-            [self remoteLog:@"UDP frame %u lost — waiting for a keyframe", next];
-            _waitKey = YES; // handleFrame asks for a keyframe and skips until one arrives
-            next++;
-            nextSince = t;
-        }
+        ipd_reasm_tick(reasm, t);
     }
-    for (int i = 0; i < UDP_SLOTS; i++) slotFree(&slots[i]);
-    free(slots);
+    ipd_reasm_free(reasm);
     ipd_wipe(key, 32);
     close(fd);
     dispatch_semaphore_signal(_udpDone);
@@ -1028,16 +909,17 @@ static void slotRepair(IPDUdpFrame *s, uint16_t group) {
     const uint8_t *data = p + 5;
     size_t len = n - 5;
 
+    pthread_mutex_lock(&_keyLock);
     if (_layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
         [self remoteLog:@"display layer failed: %@", _layer.error.localizedDescription];
         [_layer flush];
-        _waitKey = YES;
+        _keyWait.waiting = YES;
     }
-    if (!_fmt || (_waitKey && !key)) {
-        if (!key) [self send:C2H_KEYFRAME_REQ payload:NULL length:0];
-        return;
-    }
-    _waitKey = NO;
+    bool request = false;
+    bool decode = ipd_keywait_frame(&_keyWait, _fmt != NULL, key, nowSec(), &request);
+    pthread_mutex_unlock(&_keyLock);
+    if (request) [self send:C2H_KEYFRAME_REQ payload:NULL length:0];
+    if (!decode) return;
 
     CMBlockBufferRef bb = NULL;
     if (CMBlockBufferCreateWithMemoryBlock(NULL, NULL, len, NULL, NULL, 0, len, kCMBlockBufferAssureMemoryNowFlag, &bb) != noErr) return;
