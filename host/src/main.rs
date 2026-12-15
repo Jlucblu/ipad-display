@@ -100,6 +100,7 @@ fn main() -> Result<()> {
 }
 
 fn run(args: Args) -> Result<()> {
+    platform::watch_power();
     // The virtual display exists only while a client is connected and accepted.
     let display_opts = platform::DisplayOptions {
         width: args.display.0,

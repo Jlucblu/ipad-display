@@ -1,6 +1,9 @@
 // Menu-bar app mode of the macOS host: status item, pairing dialog, log file, launch at login.
 // The CLI host uses none of this; it is used when the binary runs from "iPad Display Host.app".
 #import <AppKit/AppKit.h>
+#import <IOKit/IOKitLib.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
+#include <stdatomic.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <ServiceManagement/ServiceManagement.h>
 
@@ -168,4 +171,49 @@ int ipd_mac_ask_pairing(const char *peer, const char *code) {
         r = [a runModal];
     });
     return r == NSAlertFirstButtonReturn;
+}
+
+// ---------- power: screens sleeping, waking them, the lid (CLI and app mode) ----------
+// Workspace notifications arrive on the main thread, which both modes run (NSApp / CFRunLoopRun).
+static atomic_int gScreensAsleep, gSystemAsleep;
+
+void ipd_mac_watch_power(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        atomic_store(&gScreensAsleep, CGDisplayIsAsleep(CGMainDisplayID()) ? 1 : 0);
+        NSNotificationCenter *nc = NSWorkspace.sharedWorkspace.notificationCenter;
+        [nc addObserverForName:NSWorkspaceScreensDidSleepNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+            atomic_store(&gScreensAsleep, 1);
+        }];
+        [nc addObserverForName:NSWorkspaceScreensDidWakeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+            atomic_store(&gScreensAsleep, 0);
+        }];
+        [nc addObserverForName:NSWorkspaceWillSleepNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+            atomic_store(&gSystemAsleep, 1);
+        }];
+        [nc addObserverForName:NSWorkspaceDidWakeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+            atomic_store(&gSystemAsleep, 0);
+        }];
+    });
+}
+
+int ipd_mac_screens_asleep(void) {
+    return atomic_load(&gScreensAsleep) || atomic_load(&gSystemAsleep);
+}
+
+// Declaring user activity wakes sleeping screens, as a key press would (the lock screen may follow).
+void ipd_mac_wake_screens(void) {
+    IOPMAssertionID a;
+    if (IOPMAssertionDeclareUserActivity(CFSTR("iPad Display: touch on the iPad"), kIOPMUserActiveLocal, &a) == kIOReturnSuccess)
+        IOPMAssertionRelease(a);
+}
+
+int ipd_mac_lid_closed(void) {
+    io_service_t root = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("IOPMrootDomain"));
+    if (!root) return 0;
+    CFTypeRef v = IORegistryEntryCreateCFProperty(root, CFSTR("AppleClamshellState"), kCFAllocatorDefault, 0);
+    IOObjectRelease(root);
+    int closed = v && CFGetTypeID(v) == CFBooleanGetTypeID() && CFBooleanGetValue(v);
+    if (v) CFRelease(v);
+    return closed;
 }

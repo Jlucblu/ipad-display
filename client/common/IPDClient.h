@@ -23,6 +23,8 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 - (void)ipdClientSwitchRequestFrom:(NSString *)host reply:(void (^)(BOOL switchNow))reply;
 // A pairing or switch prompt is over (answered, timed out or the connection dropped): dismiss it.
 - (void)ipdClientPromptFinished;
+// The computer's screens went to sleep (YES) or woke (NO); sent at the start of every session.
+- (void)ipdClientHostAsleep:(BOOL)asleep;
 // A session started (over USB or the network) with this computer.
 - (void)ipdClientConnectedTo:(NSString *)host usb:(BOOL)usb;
 // An outgoing connection failed or the computer refused it.
@@ -61,6 +63,8 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 - (void)sendKeyText:(NSString *)text;
 // A key press: USB HID usage (page 7) and modifiers (bit 0 Ctrl, 1 Shift, 2 Alt, 3 Cmd).
 - (void)sendKey:(uint16_t)hid modifiers:(uint8_t)mods;
+// Wake the computer's sleeping screens (a touch on the dark iPad).
+- (void)sendWake;
 // 0 computer, 1 iPad; the host answers with -ipdClientAudioMode:.
 - (void)sendAudioMode:(uint8_t)mode;
 @end

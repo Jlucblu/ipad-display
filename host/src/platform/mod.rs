@@ -138,6 +138,28 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{advertise, ask_pairing, create_display, is_app_bundle, now_us, run_app, run_main_loop, set_status, start_app_mode, start_audio};
 
+// Power: whether the computer's screens sleep, waking them, the lid. Platforms without support keep
+// the defaults (screens always awake, lid open), so the iPad simply never goes dark with them.
+#[cfg(target_os = "macos")]
+pub use macos::{lid_closed, screens_asleep, wake_screens, watch_power};
+#[cfg(not(target_os = "macos"))]
+pub use power_default::*;
+#[cfg(not(target_os = "macos"))]
+mod power_default {
+    /// starts tracking sleep and wake (call once at startup)
+    pub fn watch_power() {}
+    /// true while the screens (or the whole computer) are going to sleep or asleep
+    pub fn screens_asleep() -> bool {
+        false
+    }
+    /// wakes the screens, like a key press on the computer
+    pub fn wake_screens() {}
+    /// true while a laptop's lid is closed
+    pub fn lid_closed() -> bool {
+        false
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 mod mdns;
 

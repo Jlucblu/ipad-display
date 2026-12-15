@@ -3,6 +3,15 @@
 ## Done
 
 ### 2026-12-15
+- **The iPad sleeps with the computer** (macOS): when the Mac's screens sleep (idle, Sleep) or the Mac goes
+  to sleep, the host sends SLEEP; the iPad goes black at minimum brightness and may auto-lock. The first
+  touch wakes the Mac's screens (WAKE → `IOPMAssertionDeclareUserActivity`) instead of clicking; waking the
+  Mac from its own keyboard lights the iPad up. The lock-screen password can be typed from the iPad.
+  Tested over USB and Wi-Fi. Fixed after the first test: a fallback timer from an earlier dark spell lit
+  the iPad up during the next one (frozen picture over Wi-Fi). Other platforms: no-op stubs for now.
+- **Lid closed (iPad as the only screen):** while the lid is closed the host keeps the virtual display
+  even when the iPad disconnects or locks; removing it would put the Mac to sleep. Tested: lock the iPad,
+  unlock, the picture returns and the Mac stays awake.
 - **Linux host (GNOME on Wayland)** — `host/src/platform/linux.rs`, no root, no portal dialogs:
   - virtual monitor through Mutter's own D-Bus API (`ScreenCast.RecordVirtual`, a real monitor of the
     desktop), input through `RemoteDesktop` (absolute pointer, buttons, scroll, keycodes and keysyms);

@@ -9,6 +9,10 @@ type FrameCb = extern "C" fn(*mut c_void, *const u8, usize, u64, i32);
 type AudioCb = extern "C" fn(*mut c_void, *const i16, usize, u32, u32);
 
 extern "C" {
+    fn ipd_mac_watch_power();
+    fn ipd_mac_screens_asleep() -> i32;
+    fn ipd_mac_wake_screens();
+    fn ipd_mac_lid_closed() -> i32;
     fn ipd_mac_now_us() -> u64;
     fn ipd_mac_run_main_loop();
     fn ipd_mac_display_create(w: u32, h: u32, hidpi: i32, refresh: u32, info: *mut c_char, info_len: usize) -> u32;
@@ -67,6 +71,22 @@ pub fn run_app() -> ! {
 }
 
 /// Menu-bar status: Connected(device, link), Waiting or Error(message). No-op outside app mode.
+pub fn watch_power() {
+    unsafe { ipd_mac_watch_power() }
+}
+
+pub fn screens_asleep() -> bool {
+    unsafe { ipd_mac_screens_asleep() != 0 }
+}
+
+pub fn wake_screens() {
+    unsafe { ipd_mac_wake_screens() }
+}
+
+pub fn lid_closed() -> bool {
+    unsafe { ipd_mac_lid_closed() != 0 }
+}
+
 pub fn set_status(s: super::Status) {
     if !super::gui() {
         return;

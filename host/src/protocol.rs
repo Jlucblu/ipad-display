@@ -24,6 +24,7 @@ pub mod c2h {
     pub const UDP_OFF: u8 = 0x16;
     pub const NACK: u8 = 0x17;
     pub const LOG: u8 = 0x18;
+    pub const WAKE: u8 = 0x19;
 }
 
 pub mod h2c {
@@ -40,6 +41,7 @@ pub mod h2c {
     pub const IDENTITY: u8 = 0x93;
     pub const BUSY: u8 = 0x88;
     pub const UDP_READY: u8 = 0x89;
+    pub const SLEEP: u8 = 0x8A;
 }
 
 /// Writes a message with a single write to avoid small packets.

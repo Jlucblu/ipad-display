@@ -394,8 +394,22 @@ fn writer_loop(
     let mut rate = if wifi { RateControl::for_wifi(p.bitrate_kbps.min(wifi_kbps)) } else { RateControl::new(p.bitrate_kbps) };
     stream.set_bitrate(rate.cur); // Wi-Fi starts at its own cap (the pipeline may come from a USB session)
 
+    let mut asleep: Option<bool> = None; // what the client was last told
+    let mut next_power = 0u64;
     while alive.load(Ordering::SeqCst) {
         let now = now_us();
+        if now >= next_power {
+            // the computer's screens went to sleep (or woke): the iPad goes dark with them
+            let a = crate::platform::screens_asleep();
+            if asleep != Some(a) {
+                if asleep.is_some() || a {
+                    eprintln!("{} screens {}", wall_clock(), if a { "asleep: telling the iPad" } else { "awake" });
+                }
+                send(w, h2c::SLEEP, &[&[a as u8]])?;
+                asleep = Some(a);
+            }
+            next_power = now + 100_000;
+        }
         if now >= next_ping {
             send(
                     w, h2c::PING, &[&now.to_be_bytes()])?;
@@ -590,6 +604,10 @@ fn reader_loop(
                 if let Some(u) = media.udp.lock().unwrap().as_mut() {
                     u.resend(frame, &idx)?;
                 }
+            }
+            c2h::WAKE => {
+                eprintln!("{} iPad touched: waking the screens", wall_clock());
+                crate::platform::wake_screens();
             }
             c2h::LOG => eprintln!("iPad: {}", String::from_utf8_lossy(&p)),
             c2h::KEY_TEXT => {

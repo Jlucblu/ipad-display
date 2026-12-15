@@ -17,6 +17,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x07 | AUDIO_MODE | u8 where audio plays: 0 computer, 1 iPad |
 | 0x08 | KEY_TEXT | UTF-8 text typed on the iPad (inserted as characters, independent of the keyboard layout) |
 | 0x18 | LOG | UTF-8 line from the client (diagnostics; the host prints it as "iPad: …") |
+| 0x19 | WAKE | — wake the computer's sleeping screens (a touch on the dark iPad) |
 | 0x09 | KEY | u16 USB HID usage (page 7: letters, Enter, Esc, arrows, F-keys…) · u8 modifiers (bit 0 Ctrl, 1 Shift, 2 Alt/Option, 3 Cmd/Win) — a press (down + up) |
 
 ## Host → client
@@ -29,6 +30,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x85 | AUDIO_CONFIG | u32 sample rate · u8 channels — sent before the first AUDIO and on change |
 | 0x86 | AUDIO | PCM, signed 16-bit **little-endian**, interleaved (~5 ms per message) |
 | 0x87 | AUDIO_STATE | u8 audio mode now in effect (reply to AUDIO_MODE, and once after HELLO) |
+| 0x8A | SLEEP | u8 1 = the computer's screens are asleep (or the computer is going to sleep), 0 = awake. Sent after HELLO and on every change; the client goes dark and lets the iPad lock itself, and its next touch sends WAKE instead of a click |
 
 ## Secure channel (network connections)
 

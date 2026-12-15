@@ -5,6 +5,7 @@ use crate::platform::{Display, Sink, Stream, StreamParams};
 use std::sync::Arc;
 use anyhow::{bail, Result};
 use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How long the capture pipeline (virtual display, capture, encoder) outlives a session: reconnecting,
@@ -97,9 +98,18 @@ impl Hub {
     }
 
     /// Removes the kept display once it has waited long enough; call periodically.
+    /// While the lid is closed the display stays: the iPad may be the computer's only screen, and
+    /// removing it would put a laptop in clamshell mode to sleep (no way back without opening the lid).
     pub fn expire_display(&self) {
+        static HELD_FOR_LID: AtomicBool = AtomicBool::new(false);
         let mut spare = self.spare.lock().unwrap_or_else(|e| e.into_inner());
-        if spare.as_ref().is_some_and(|(p, since)| since.elapsed() >= DISPLAY_LINGER || !p.stream.alive()) {
+        let Some((p, since)) = spare.as_ref() else { return };
+        let due = since.elapsed() >= DISPLAY_LINGER;
+        let lid = due && p.stream.alive() && crate::platform::lid_closed();
+        if HELD_FOR_LID.swap(lid, Ordering::SeqCst) != lid {
+            eprintln!("{}", if lid { "lid closed: keeping the virtual display" } else { "lid open" });
+        }
+        if (due && !lid) || !p.stream.alive() {
             *spare = None; // stops capture, removes the display; windows move back to the other screens
             eprintln!("virtual display removed");
         }
