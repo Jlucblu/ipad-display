@@ -222,6 +222,12 @@
    through the CPU (PipeWire SHM → our buffer → OpenGL); DMA-BUF frames from PipeWire imported into OpenGL,
    with the cursor drawn there, would save the copies (~3 ms). Laptops without NVIDIA still use VA-API.
 
+9. **Battery life (autonomy).** Measure how fast the iPad drains over Wi-Fi (on battery) and over the
+   cable (does it still charge under load?), and what the host costs a laptop on battery (CPU / energy
+   impact of capture + encode). Then look at what to cut: frames on a static screen (capture already
+   delivers only changes; check the encoder and the 100 ms pings), the Wi-Fi radio kept awake by pings,
+   decode and display on the iPad, brightness. Goal: numbers first, then the cheapest wins.
+
 ## Known issues
 - Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays
   to capture" and does not list the virtual display while asleep; the restart gave up after 3 s. It now
