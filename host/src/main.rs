@@ -144,9 +144,10 @@ fn run(args: Args) -> Result<()> {
                     eprintln!("client connected");
                     match run_session(Box::new(c), hub::Link::Net) {
                         Err(e) if e.downcast_ref::<session::Declined>().is_some() => {
-                            // the iPad stays with its current computer (answered, or nobody did)
-                            eprintln!("the iPad stays with its current computer — knocking again in 60 s");
-                            std::thread::sleep(Duration::from_secs(60));
+                            // the iPad stays with its current computer (answered, or nobody did): a refusal
+                            // is final, knocking on would only ask the user again and again
+                            eprintln!("the iPad declined: it stays with its current computer — not knocking again");
+                            return Ok(());
                         }
                         Err(e) => eprintln!("session ended: {e:#}"),
                         Ok(()) => {}

@@ -11,7 +11,7 @@
   the iPad up during the next one (frozen picture over Wi-Fi). Other platforms: no-op stubs for now.
 - **Switching on a knock:** a computer that connects to the iPad over Wi-Fi while it shows another one
   gets a question on the iPad (“… wants to show its screen here” — Switch / Stay, 30 s, then stays).
-  Staying answers BUSY and the host knocks again only after 60 s (it used to retry every second). An
+  Staying answers BUSY and the knocking host stops (it used to retry every second). An
   automatic return or the same computer never replaces a session. Host side: `--target tcp:<ipad>:47800`.
 - **Lid closed (iPad as the only screen):** while the lid is closed the host keeps the virtual display
   even when the iPad disconnects or locks; removing it would put the Mac to sleep. Tested: lock the iPad,

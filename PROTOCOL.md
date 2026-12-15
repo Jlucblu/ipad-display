@@ -53,7 +53,7 @@ Keys are X25519. With `T = "ipad-display/1" ‖ C_static ‖ C_eph ‖ H_static 
 
 **Knock:** a host may also connect to the client over the network on its own. If the client is showing
 another computer, it asks its user after step 5 (up to 30 s) and answers **0x14 BUSY** (encrypted, no
-payload) instead of HELLO when the user stays or does not answer; the host should not knock again at once.
+payload) instead of HELLO when the user stays or does not answer; the host stops knocking.
 
 A side whose stored list already contains the peer's static key accepts on its own; otherwise it shows the
 code and asks the user. The host commits to n_h before it sees n_c, so a man in the middle cannot grind
