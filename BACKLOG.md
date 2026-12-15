@@ -16,6 +16,16 @@
 - **Lid closed (iPad as the only screen):** while the lid is closed the host keeps the virtual display
   even when the iPad disconnects or locks; removing it would put the Mac to sleep. Tested: lock the iPad,
   unlock, the picture returns and the Mac stays awake.
+- **Linux: sleep with the computer, wake from the iPad.** The host reports blanked screens (Mutter
+  `PowerSaveMode`, the screen shield) and a suspend (logind) as SLEEP; WAKE lifts the blank like a key press;
+  the lid state comes from logind. Tested: the iPad went dark with the laptop and a touch woke its screens.
+- **Linux: a locked screen no longer ends sessions in a loop.** GNOME refuses new screencast sessions while
+  locked ("Session creation inhibited"); the session now keeps the link, tells the iPad to go dark and
+  retries every second until the screen is unlocked. Not tested on the device yet.
+- **One host per user session** (lock file in `$XDG_RUNTIME_DIR`). Two hosts at once meant two virtual
+  displays: on a laptop whose panel runs on NVIDIA, a second 2560×1920 display appearing while the first
+  went away ran out of video memory and crashed GNOME Shell (seen once, with a test host knocking beside
+  the main one).
 - **Linux host (GNOME on Wayland)** — `host/src/platform/linux.rs`, no root, no portal dialogs:
   - virtual monitor through Mutter's own D-Bus API (`ScreenCast.RecordVirtual`, a real monitor of the
     desktop), input through `RemoteDesktop` (absolute pointer, buttons, scroll, keycodes and keysyms);
@@ -157,6 +167,10 @@
    WASAPI loopback). Required.
 7. ~~**Linux host**~~ done 2026-12-15 for GNOME on Wayland. Other compositors (KDE, wlroots) would need
    their own virtual-output and input paths.
+
+8. **Linux capture latency.** Capture + encode takes 12–13 ms (USB total ~15 ms vs 3–9 ms on the Mac): the
+   frame is copied through the CPU (PipeWire SHM → our buffer → GStreamer) and scaled from 2560×1920. Could
+   take DMA-BUF frames from PipeWire straight into VA-API and draw the cursor on the GPU.
 
 ## Known issues
 - Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays

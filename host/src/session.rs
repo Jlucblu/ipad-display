@@ -282,7 +282,27 @@ pub fn run(
     };
     eprintln!("session ready to stream after {} ms (handshake + HELLO)", t0.elapsed().as_millis());
     crate::platform::set_status(crate::platform::Status::Connected(&device, if link == Link::Usb { "USB" } else { "Wi-Fi" }));
-    let pipe = hub.take_pipeline(&params, make_display)?;
+    // GNOME refuses new screencast sessions while the screen is locked: keep the link, let the iPad go
+    // dark (SLEEP) and try again every second until the screen is unlocked or the iPad goes away
+    let mut waiting = false;
+    let pipe = loop {
+        match hub.take_pipeline(&params, make_display) {
+            Ok(p) => break p,
+            Err(e) if crate::platform::display_retry_later(&e) => {
+                if !waiting {
+                    waiting = true;
+                    eprintln!("{} screen locked: waiting for it to be unlocked (the iPad stays dark)", wall_clock());
+                    send(&writer, h2c::SLEEP, &[&[1]])?;
+                }
+                send(&writer, h2c::PING, &[&now_us().to_be_bytes()])?; // a gone iPad ends the wait
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    if waiting {
+        eprintln!("{} screen unlocked: starting the stream", wall_clock());
+    }
     let (tx, rx) = sync_channel(QUEUE_DEPTH);
     pipe.sink.attach(tx);
     pipe.stream.request_keyframe(); // a reused pipeline re-sends its last image as a keyframe

@@ -58,6 +58,71 @@ pub fn ask_pairing(_peer: &str, _code: &str) -> bool {
     false
 }
 
+// ---------- power: blanked screens, waking them, the lid ----------
+// GNOME blanks the screens (DisplayConfig PowerSaveMode != 0, the screen shield active) before it
+// locks, and logind announces a suspend; the lid state comes from logind too. Polled every 0.5 s on
+// a thread of its own (a missed D-Bus call keeps the previous state).
+
+static SCREENS_ASLEEP: AtomicBool = AtomicBool::new(false);
+static SYSTEM_ASLEEP: AtomicBool = AtomicBool::new(false);
+static LID_CLOSED: AtomicBool = AtomicBool::new(false);
+
+pub fn watch_power() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Ok(session) = bus() else { return };
+        let system = Connection::system().ok();
+        let _ = std::thread::Builder::new().name("ipd-power".into()).spawn(move || loop {
+            let blanked = get_prop(&session, "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig", "PowerSaveMode")
+                .ok()
+                .and_then(|v| i32::try_from(v).ok())
+                .is_some_and(|m| m != 0);
+            let shield = session
+                .call_method(Some("org.gnome.ScreenSaver"), "/org/gnome/ScreenSaver", Some("org.gnome.ScreenSaver"), "GetActive", &())
+                .ok()
+                .and_then(|m| m.body().deserialize::<bool>().ok())
+                .unwrap_or(false);
+            SCREENS_ASLEEP.store(blanked || shield, Ordering::SeqCst);
+            if let Some(sys) = &system {
+                let p = |name: &str| {
+                    get_prop(sys, "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", name)
+                        .ok()
+                        .and_then(|v| bool::try_from(v).ok())
+                };
+                if let Some(l) = p("LidClosed") {
+                    LID_CLOSED.store(l, Ordering::SeqCst);
+                }
+                if let Some(s) = p("PreparingForSleep") {
+                    SYSTEM_ASLEEP.store(s, Ordering::SeqCst);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        });
+    });
+}
+
+pub fn screens_asleep() -> bool {
+    SCREENS_ASLEEP.load(Ordering::SeqCst) || SYSTEM_ASLEEP.load(Ordering::SeqCst)
+}
+
+/// Like a key press: lifts the blank (the lock screen shows if the session is locked).
+pub fn wake_screens() {
+    if let Ok(c) = bus() {
+        let _ = c.call_method(Some("org.gnome.ScreenSaver"), "/org/gnome/ScreenSaver", Some("org.gnome.ScreenSaver"), "SetActive", &(false,));
+        let _ = c.call_method(
+            Some("org.gnome.Mutter.DisplayConfig"),
+            "/org/gnome/Mutter/DisplayConfig",
+            Some("org.freedesktop.DBus.Properties"),
+            "Set",
+            &("org.gnome.Mutter.DisplayConfig", "PowerSaveMode", Value::I32(0)),
+        );
+    }
+}
+
+pub fn lid_closed() -> bool {
+    LID_CLOSED.load(Ordering::SeqCst)
+}
+
 // ---------- Mutter D-Bus ----------
 
 const RD_BUS: &str = "org.gnome.Mutter.RemoteDesktop";

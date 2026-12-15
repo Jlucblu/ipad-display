@@ -142,9 +142,11 @@ pub use macos::{advertise, ask_pairing, create_display, is_app_bundle, now_us, r
 // the defaults (screens always awake, lid open), so the iPad simply never goes dark with them.
 #[cfg(target_os = "macos")]
 pub use macos::{lid_closed, screens_asleep, wake_screens, watch_power};
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub use linux::{lid_closed, screens_asleep, wake_screens, watch_power};
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use power_default::*;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod power_default {
     /// starts tracking sleep and wake (call once at startup)
     pub fn watch_power() {}
@@ -158,6 +160,12 @@ mod power_default {
     pub fn lid_closed() -> bool {
         false
     }
+}
+
+/// The display cannot be created right now but can be later (Linux: GNOME inhibits screencast sessions
+/// while the screen is locked); the session waits instead of ending.
+pub fn display_retry_later(e: &anyhow::Error) -> bool {
+    cfg!(target_os = "linux") && format!("{e:#}").contains("inhibited")
 }
 
 #[cfg(not(target_os = "macos"))]

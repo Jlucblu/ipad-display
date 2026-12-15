@@ -99,7 +99,21 @@ fn main() -> Result<()> {
     platform::run_main_loop()
 }
 
+/// Holds an exclusive lock on a file in the runtime directory for as long as the host runs.
+fn single_instance() -> Result<std::fs::File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let path = dir.join("ipd-host.lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path).with_context(|| format!("cannot open {}", path.display()))?;
+    if f.try_lock().is_err() {
+        bail!("another ipd-host is already running in this session ({} is locked)", path.display());
+    }
+    Ok(f)
+}
+
 fn run(args: Args) -> Result<()> {
+    // One host per user session: two hosts mean two virtual displays at once, and on Linux a second
+    // one appearing while the first goes away crashed GNOME Shell (out of video memory on NVIDIA).
+    let _single = single_instance()?;
     platform::watch_power();
     // The virtual display exists only while a client is connected and accepted.
     let display_opts = platform::DisplayOptions {
