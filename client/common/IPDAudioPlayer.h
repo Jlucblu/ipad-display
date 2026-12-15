@@ -9,6 +9,8 @@
 - (void)push:(const void *)packet length:(size_t)bytes;
 // `count` packets were lost on the way (UDP): Opus conceals them, PCM leaves the gap.
 - (void)pushLost:(int)count;
+// What happened since the last call (packets, losses, underruns, skips, buffer), nil if no audio played.
+- (NSString *)takeStats;
 - (void)stop;
 // The app went to the background: stop output but keep the format (pushes are dropped meanwhile);
 // -resume starts it again. A format configured while paused is kept for -resume.

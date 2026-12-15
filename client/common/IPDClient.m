@@ -956,7 +956,8 @@ static void udpLog(void *ctx, const char *message) {
     memcpy(key, _udpKey, 32);
     uint8_t dg[2048];
     BOOL haveAudio = NO, anything = NO;
-    uint32_t lastAudio = 0;
+    uint32_t lastAudio = 0, audioLate = 0, audioGaps = 0, audioMissing = 0;
+    double audioReportAt = nowSec() + 10;
 
     while (!_udpStop) {
         struct sockaddr_storage from;
@@ -973,8 +974,10 @@ static void udpLog(void *ctx, const char *message) {
             }
             if (bl > 5 && b[0] == 3) { // audio: play in order, skip duplicates and late ones
                 uint32_t seq = rd32(b + 1);
+                if (haveAudio && (int32_t)(seq - lastAudio) <= 0) audioLate++; // overtaken or repeated
                 if (!haveAudio || (int32_t)(seq - lastAudio) > 0) {
                     int32_t gap = haveAudio ? (int32_t)(seq - lastAudio) - 1 : 0;
+                    if (gap > 0) { audioGaps++; audioMissing += (uint32_t)gap; }
                     if (_audioEnabled && gap > 0 && gap <= 5) [_audio pushLost:gap]; // a longer gap: let it underrun
                     haveAudio = YES; lastAudio = seq;
                     if (_audioEnabled) [_audio push:b + 5 length:bl - 5];
@@ -999,6 +1002,12 @@ static void udpLog(void *ctx, const char *message) {
             continue;
         }
         ipd_reasm_tick(reasm, t);
+        if (t >= audioReportAt) { // audio diagnostics for the host log
+            audioReportAt = t + 10;
+            NSString *s = _audioEnabled ? [_audio takeStats] : nil;
+            if (s) [self remoteLog:@"audio 10 s: %@; network: %u gaps (%u packets missing), %u late", s, audioGaps, audioMissing, audioLate];
+            audioLate = audioGaps = audioMissing = 0;
+        }
     }
     ipd_reasm_free(reasm);
     ipd_wipe(key, 32);

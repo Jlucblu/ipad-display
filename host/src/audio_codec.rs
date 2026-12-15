@@ -96,6 +96,47 @@ mod tests {
         out
     }
 
+    /// Broadband sound (noise stands in for music): the bitrate the encoder really uses, and whether the
+    /// treble survives. A band-limited codec ("a cheap speaker") loses most of the high-frequency energy;
+    /// the first difference of a signal is a crude high-pass filter.
+    #[test]
+    fn full_band_at_the_set_bitrate() {
+        let (rate, ch) = (48000u32, 2usize);
+        let mut x: u32 = 1;
+        let mut pcm = Vec::new();
+        for _ in 0..rate as usize {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let v = ((x as i32 >> 20) as i16).to_le_bytes(); // ±2048: noise at a moderate level
+            for _ in 0..ch {
+                pcm.extend_from_slice(&v);
+            }
+        }
+        let mut e = OpusEnc::new(rate, ch as u8).unwrap();
+        let pkts = e.push(&pcm);
+        let kbps = pkts.iter().map(|p| p.len()).sum::<usize>() as f64 * 8.0 / 1000.0; // one second
+        let mut err = 0;
+        let d = unsafe { opus_decoder_create(rate as i32, ch as c_int, &mut err) };
+        let mut out: Vec<f64> = Vec::new();
+        for p in &pkts {
+            let mut f = vec![0i16; 480 * ch];
+            unsafe { opus_decode(d, p.as_ptr(), p.len() as i32, f.as_mut_ptr(), 480, 0) };
+            out.extend(f.chunks_exact(ch).map(|s| s[0] as f64));
+        }
+        unsafe { opus_decoder_destroy(d) };
+        let input: Vec<f64> = pcm.chunks_exact(2 * ch).map(|b| i16::from_le_bytes([b[0], b[1]]) as f64).collect();
+        let treble = |s: &[f64]| {
+            let e: f64 = s.iter().map(|v| v * v).sum();
+            let d: f64 = s.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+            d / e
+        };
+        let (ti, to) = (treble(&input[4800..]), treble(&out[4800..]));
+        eprintln!("Opus: {kbps:.0} kbit/s, treble ratio in {ti:.2} out {to:.2}");
+        assert!((70.0..=130.0).contains(&kbps), "{kbps:.0} kbit/s");
+        assert!(to > ti * 0.75, "treble lost: {to:.2} vs {ti:.2}");
+    }
+
     #[test]
     fn formats_opus_does_not_take_fall_back_to_pcm() {
         assert!(OpusEnc::new(44100, 2).is_none());

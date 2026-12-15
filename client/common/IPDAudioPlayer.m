@@ -27,6 +27,9 @@ typedef struct {
     // touched only by the render thread
     uint64_t target, targetMin, targetMax, step, slack, calmLimit, calm;
     bool priming;
+    // diagnostics, read and reset by -takeStats
+    _Atomic uint32_t underruns, skips;
+    _Atomic uint64_t skipped; // samples thrown away to catch up
 } IPDRing;
 
 static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
@@ -41,12 +44,17 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
         if (fill < rb->target) { memset(out, 0, need * sizeof(int16_t)); return noErr; }
         rb->priming = false;
     }
-    if (fill > rb->target + rb->slack) { r = w - rb->target; fill = rb->target; }
+    if (fill > rb->target + rb->slack) {
+        atomic_fetch_add_explicit(&rb->skips, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&rb->skipped, fill - rb->target, memory_order_relaxed);
+        r = w - rb->target; fill = rb->target;
+    }
     uint64_t n = fill < need ? fill : need;
     for (uint64_t i = 0; i < n; i++) out[i] = rb->buf[(r + i) % rb->cap];
     if (n < need) {
         memset(out + n, 0, (need - n) * sizeof(int16_t));
         rb->priming = true; // underrun: wait for the buffer to refill, and keep a bigger cushion
+        atomic_fetch_add_explicit(&rb->underruns, 1, memory_order_relaxed);
         if (rb->target + rb->step <= rb->targetMax) rb->target += rb->step;
         rb->calm = 0;
     } else if ((rb->calm += n) >= rb->calmLimit) {
@@ -65,6 +73,7 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
     uint32_t _pausedRate, _pausedChannels; // the format to restart with; 0 when not paused
     uint8_t _pausedCodec;
     IPDAudioDec *_dec;
+    uint32_t _packets, _bad, _concealed, _full; // under _lock, for -takeStats
     int16_t *_pcm; // decoded packet (up to 120 ms)
     size_t _pcmCap;
     NSLock *_lock;
@@ -157,19 +166,38 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
     _channels = channels;
 }
 
-static void ringWrite(IPDRing *rb, const int16_t *src, uint64_t n) {
+static bool ringWrite(IPDRing *rb, const int16_t *src, uint64_t n) {
     uint64_t w = atomic_load_explicit(&rb->w, memory_order_relaxed);
     uint64_t r = atomic_load_explicit(&rb->r, memory_order_acquire);
-    if (n > rb->cap - (w - r)) return; // the buffer is full: drop this chunk
+    if (n > rb->cap - (w - r)) return false; // the buffer is full: drop this chunk
     for (uint64_t i = 0; i < n; i++) rb->buf[(w + i) % rb->cap] = src[i];
     atomic_store_explicit(&rb->w, w + n, memory_order_release);
+    return true;
+}
+
+- (NSString *)takeStats {
+    [_lock lock];
+    NSString *s = nil;
+    IPDRing *rb = _ring;
+    if (rb && _packets) {
+        uint32_t under = atomic_exchange(&rb->underruns, 0), skips = atomic_exchange(&rb->skips, 0);
+        uint64_t skipped = atomic_exchange(&rb->skipped, 0);
+        double perMs = _rate * rb->channels / 1000.0;
+        s = [NSString stringWithFormat:@"%u packets, %u bad, %u concealed, %u dropped (buffer full), %u underruns, %u skips (%.0f ms thrown away), buffer target %.0f ms",
+             _packets, _bad, _concealed, _full, under, skips, skipped / perMs, rb->target / perMs];
+    }
+    _packets = _bad = _concealed = _full = 0;
+    [_lock unlock];
+    return s;
 }
 
 - (void)push:(const void *)packet length:(size_t)bytes {
     [_lock lock];
     if (_ring && _dec) {
         int frames = ipd_adec_packet(_dec, packet, bytes, _pcm, _pcmCap);
-        if (frames > 0) ringWrite(_ring, _pcm, (uint64_t)frames * _ring->channels);
+        _packets++;
+        if (frames <= 0) _bad++;
+        else if (!ringWrite(_ring, _pcm, (uint64_t)frames * _ring->channels)) _full++;
     }
     [_lock unlock];
 }
@@ -178,7 +206,7 @@ static void ringWrite(IPDRing *rb, const int16_t *src, uint64_t n) {
     [_lock lock];
     if (_ring && _dec) {
         int frames = ipd_adec_lost(_dec, count, _pcm, _pcmCap);
-        if (frames > 0) ringWrite(_ring, _pcm, (uint64_t)frames * _ring->channels);
+        if (frames > 0) { _concealed += (uint32_t)count; ringWrite(_ring, _pcm, (uint64_t)frames * _ring->channels); }
     }
     [_lock unlock];
 }

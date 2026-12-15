@@ -233,6 +233,8 @@ struct Stats {
     ltr: HashMap<u32, i64>,
     /// tokens of long-term references the client showed, for the encoder (the writer hands them over)
     ltr_acks: Vec<i64>,
+    /// audio bytes sent in this window (the host log shows the real audio bitrate)
+    audio_bytes: u64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -275,13 +277,15 @@ impl Stats {
         let en = format!(
             "{link} · {transport} · {fps} fps  {mbps:.1}/{tgt:.0} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
         );
-        // the touch-path measurement goes to the host log only: the overlay stays short
+        // the touch-path and audio measurements go to the host log only: the overlay stays short
+        let en_audio = if self.audio_bytes > 0 { format!("{en}  audio {} kbit/s", self.audio_bytes * 8 / 1000) } else { en.clone() };
+        self.audio_bytes = 0;
         let log = match self.input.take() {
             Some(i) => format!(
-                "{en}  touch {} moves, gap max {:.0} ms, uplink p95 +{:.0} ms, to capture {:.1} ms",
+                "{en_audio}  touch {} moves, gap max {:.0} ms, uplink p95 +{:.0} ms, to capture {:.1} ms",
                 i.moves, i.max_gap_ms, i.uplink_p95_ms, i.to_capture_ms
             ),
-            None => en.clone(),
+            None => en_audio,
         };
         let pong_age_ms = if self.last_pong_us == 0 { 0.0 } else { now_us().saturating_sub(self.last_pong_us) as f64 / 1000.0 };
         let rtt_ms = median_ms(&mut self.rtts);
@@ -513,7 +517,7 @@ pub fn run(
             r
         });
         let au = sc.spawn(|| {
-            let r = audio_loop(arx, &writer, &alive, &udp, hello.opus);
+            let r = audio_loop(arx, &writer, &alive, &udp, hello.opus, &stats);
             alive.store(false, Ordering::SeqCst);
             r
         });
@@ -658,7 +662,7 @@ fn nack(media: &Media, p: &[u8]) -> std::io::Result<()> {
 }
 
 /// Sends captured audio as it arrives; the format goes out first and whenever it changes.
-fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool, udp: &Mutex<Option<UdpTx>>, opus: bool) -> Result<()> {
+fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool, udp: &Mutex<Option<UdpTx>>, opus: bool, stats: &Mutex<Stats>) -> Result<()> {
     let mut format = (0u32, 0u8);
     let mut enc: Option<crate::audio_codec::OpusEnc> = None; // None: PCM (an older client, or a rate Opus does not take)
     while alive.load(Ordering::SeqCst) {
@@ -677,6 +681,7 @@ fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool, udp:
             Some(e) => e.push(&pkt.pcm),
             None => vec![pkt.pcm],
         };
+        stats.lock().unwrap().audio_bytes += packets.iter().map(|p| p.len() as u64).sum::<u64>();
         for p in packets {
             let mut u = udp.lock().unwrap();
             match u.as_mut() {
