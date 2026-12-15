@@ -162,13 +162,11 @@
 
 ## Next (agreed order)
 
-1. **"Switch / Charge only"** prompt when another computer is plugged in during a session — written,
-   not yet tested (needs a second computer with the host).
-2. **Host-initiated connection and switching.** A computer can "knock" over Wi-Fi; the iPad asks before
-   switching from another computer. Also a safety net for reconnects: a host with no session knocks on the
-   last iPad (seen 2026-12-15: an iPad that missed its automatic return was brought back this way). Needs
-   the client to refuse knocks after the user tapped "Disconnect".
-   *Check on the Mac first:* the client changes of 2026-12-15 (Connected label, return after background).
+1. ~~**"Switch / Charge only"**~~ tested 2026-12-15 (Mac + Linux).
+2. ~~**Host-initiated connection and switching**~~ done 2026-12-15 (knock, question on the iPad, "Show on
+   iPad" in the Mac menu). Left: a safety net for reconnects — a host with no session knocks on the last
+   iPad by itself (seen 2026-12-15: an iPad that missed its automatic return was brought back this way);
+   needs the client to refuse knocks after the user tapped "Disconnect".
 3. ~~**Low-latency Wi-Fi transport.**~~ done 2026-12-12 (UDP). Still possible: UDP with FEC and NACK, late frames dropped instead of retransmitted,
    intra-refresh instead of large keyframes. TCP turns a 1–2 s Wi-Fi blip into a multi-second stall.
 4. ~~**On-screen keyboard**~~ done 2026-12-12.
