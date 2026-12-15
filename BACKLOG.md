@@ -295,7 +295,9 @@
        the cap). Also seen 17:42–17:44: at 2 Mbit/s repairs kept p95 at 50–100 ms, which never counted as calm. Every keyframe request counts as a
        drop; the rate fell to 2 Mbit/s for 40+ s and the losses went on (only a blurry picture). Tell them
        apart: bursty loss with a low RTT → keep the rate (or a mild cut, quick recovery).
-    4. *Host: no video into silence.* During the 15 s blackout it sent 58 fps. After ~1 s without a PONG
+    4. ~~*Host: no video into silence.*~~ done 2026-12-15 (to check on the device): after 1 s without a PONG
+       the host holds video (pings go on), the first PONG resumes it with a keyframe; no frames, so rate
+       control does not cut the bitrate for the blackout. During the 15 s blackout it sent 58 fps. After ~1 s without a PONG
        send only pings; on the first PONG send a keyframe.
     5. ~~*Client: a short trip to the background ends the session.*~~ done 2026-12-15 (to check on the device):
        a background task keeps the session for 30 s (video and audio dropped, pings answered, no keyframe

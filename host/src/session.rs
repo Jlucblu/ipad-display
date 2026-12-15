@@ -163,6 +163,38 @@ impl RateControl {
     }
 }
 
+/// The client stopped answering pings (a radio blackout, a locked iPad): video into the void only fills
+/// the air and the queues that the first answer has to get through. Hold it after a second without a
+/// PONG; the first PONG resumes it with a keyframe.
+#[derive(Default)]
+struct SilenceGate {
+    silent: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Silence {
+    Began,
+    Ended,
+}
+
+impl SilenceGate {
+    const AFTER_US: u64 = 1_000_000;
+
+    /// `last_pong_us` is 0 before the first PONG. Returns a change, once.
+    fn update(&mut self, now_us: u64, last_pong_us: u64) -> Option<Silence> {
+        let silent = last_pong_us != 0 && now_us.saturating_sub(last_pong_us) > Self::AFTER_US;
+        if silent == self.silent {
+            return None;
+        }
+        self.silent = silent;
+        Some(if silent { Silence::Began } else { Silence::Ended })
+    }
+
+    fn silent(&self) -> bool {
+        self.silent
+    }
+}
+
 /// Median of RTT samples in µs, as ms (the upper one of an even count); 0 without samples.
 fn median_ms(v: &mut Vec<u64>) -> f64 {
     if v.is_empty() {
@@ -634,6 +666,8 @@ fn writer_loop(
     let mut rate = if wifi { RateControl::for_wifi(p.bitrate_kbps.min(wifi_kbps)) } else { RateControl::new(p.bitrate_kbps) };
     stream.set_bitrate(rate.cur); // Wi-Fi starts at its own cap (the pipeline may come from a USB session)
 
+    let mut silence = SilenceGate::default(); // Wi-Fi: no video while the client does not answer
+    let mut resuming = false; // waiting for the keyframe after a silence: skipped frames are not losses
     let mut asleep: Option<bool> = None; // what the client was last told
     let mut next_power = 0u64;
     while alive.load(Ordering::SeqCst) {
@@ -654,6 +688,19 @@ fn writer_loop(
             send(
                     w, h2c::PING, &[&now.to_be_bytes()])?;
             next_ping = now + PING_INTERVAL_US;
+        }
+        if wifi {
+            let last_pong = stats.lock().unwrap().last_pong_us;
+            match silence.update(now, last_pong) {
+                Some(Silence::Began) => eprintln!("{} iPad silent for 1 s: holding video, pinging", wall_clock()),
+                Some(Silence::Ended) => {
+                    eprintln!("{} iPad answers again: resuming with a keyframe", wall_clock());
+                    waiting_key = true;
+                    resuming = true;
+                    stream.request_keyframe();
+                }
+                None => {}
+            }
         }
         if now >= next_report {
             let clock = wall_clock();
@@ -708,6 +755,9 @@ fn writer_loop(
                 )?;
             }
             Event::Frame { data, capture_us, keyframe } => {
+                if silence.silent() {
+                    continue; // nobody listens; the overflow flag waits for the resume (a keyframe anyway)
+                }
                 if sink.overflow.swap(false, Ordering::SeqCst) {
                     // a frame was dropped on overflow — the stream is broken for the decoder until a keyframe
                     waiting_key = true;
@@ -717,10 +767,13 @@ fn writer_loop(
                     s.overflow += 1;
                 }
                 if waiting_key && !keyframe {
-                    stats.lock().unwrap().dropped += 1; // shown in the overlay; rate control counted the overflow
+                    if !resuming {
+                        stats.lock().unwrap().dropped += 1; // shown in the overlay; rate control counted the overflow
+                    }
                     continue;
                 }
                 waiting_key = false;
+                resuming = false;
                 if first_frame {
                     first_frame = false;
                     eprintln!("first frame sent {} ms after capture setup", t_start.elapsed().as_millis());
@@ -1053,6 +1106,25 @@ mod tests {
         assert_eq!(median_ms(&mut vec![]), 0.0);
         assert_eq!(median_ms(&mut vec![5000, 400_000, 6000]), 6.0);
         assert_eq!(median_ms(&mut vec![8000, 4000]), 8.0);
+    }
+
+    #[test]
+    fn silence_gate_holds_video_until_the_client_answers_again() {
+        let mut g = SilenceGate::default();
+        // no pong yet (session start): never silent
+        assert_eq!(g.update(5_000_000, 0), None);
+        assert!(!g.silent());
+        // pongs every 100 ms: fine
+        assert_eq!(g.update(5_000_000, 4_950_000), None);
+        // 1 s without one: hold video, said once
+        assert_eq!(g.update(5_950_000, 4_950_000), None);
+        assert_eq!(g.update(5_960_001, 4_950_000), Some(Silence::Began));
+        assert!(g.silent());
+        assert_eq!(g.update(9_000_000, 4_950_000), None);
+        // the first pong: resume (with a keyframe), said once
+        assert_eq!(g.update(9_010_000, 9_005_000), Some(Silence::Ended));
+        assert!(!g.silent());
+        assert_eq!(g.update(9_020_000, 9_005_000), None);
     }
 
     #[test]
