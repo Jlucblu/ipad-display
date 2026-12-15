@@ -95,7 +95,8 @@ Three-finger swipes: ←/→ workspaces, ↑ overview, ↓ app grid.
 
 ## Backlog
 
-What has been done and what is next: [BACKLOG.md](BACKLOG.md).
+What has been done and what is next: [BACKLOG.md](BACKLOG.md). Possible future directions (other iPads,
+iPhone, App Store, Android): [ROADMAP.md](ROADMAP.md).
 
 ## Links
 
