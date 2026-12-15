@@ -67,6 +67,11 @@
     [_table reloadData];
 }
 
+- (void)setConnectedName:(NSString *)name {
+    _connectedName = [name copy];
+    [_table reloadData];
+}
+
 #pragma mark - Bonjour
 
 - (void)startBrowsing {
@@ -165,7 +170,12 @@
         NSNetService *s = _services[ip.row];
         c.textLabel.text = s.name;
         c.textLabel.textColor = UIColor.whiteColor;
-        c.detailTextLabel.text = s.TXTRecordData ? ([self isPaired:s] ? NSLocalizedString(@"Paired", nil) : NSLocalizedString(@"New", nil)) : nil;
+        if (self.connected && [s.name isEqualToString:self.connectedName]) {
+            c.detailTextLabel.text = NSLocalizedString(@"Connected", nil);
+            c.detailTextLabel.textColor = [UIColor colorWithRed:0.3 green:0.85 blue:0.45 alpha:1];
+        } else {
+            c.detailTextLabel.text = s.TXTRecordData ? ([self isPaired:s] ? NSLocalizedString(@"Paired", nil) : NSLocalizedString(@"New", nil)) : nil;
+        }
     }
     return c;
 }

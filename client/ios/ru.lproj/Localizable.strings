@@ -10,6 +10,7 @@
 "Disconnect" = "Отключиться";
 "Searching for computers…" = "Поиск компьютеров…";
 "Paired" = "Сопряжён";
+"Connected" = "Подключён";
 "New" = "Новый";
 "Connecting to %@…" = "Подключение к %@…";
 "Could not reach %@." = "Не удалось связаться с %@.";

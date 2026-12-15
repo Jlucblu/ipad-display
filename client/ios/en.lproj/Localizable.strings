@@ -11,6 +11,7 @@
 "Disconnect" = "Disconnect";
 "Searching for computers…" = "Searching for computers…";
 "Paired" = "Paired";
+"Connected" = "Connected";
 "New" = "New";
 "Connecting to %@…" = "Connecting to %@…";
 "Could not reach %@." = "Could not reach %@.";

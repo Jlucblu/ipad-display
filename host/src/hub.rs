@@ -60,7 +60,11 @@ impl Hub {
 
     /// The kept pipeline if its parameters match, otherwise a new one (reusing the display if any).
     pub fn take_pipeline(&self, params: &StreamParams, make: &dyn Fn() -> Result<Box<dyn Display>>) -> Result<Pipeline> {
-        let spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let mut spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if spare.as_ref().is_some_and(|(p, _)| !p.stream.alive()) {
+            spare = None; // its display is gone too (e.g. the screen was locked): start over
+            eprintln!("the kept capture pipeline is dead: creating a new display");
+        }
         let display = match spare {
             Some((p, _)) if p.params == *params => {
                 eprintln!("reusing the capture pipeline");
@@ -95,7 +99,7 @@ impl Hub {
     /// Removes the kept display once it has waited long enough; call periodically.
     pub fn expire_display(&self) {
         let mut spare = self.spare.lock().unwrap_or_else(|e| e.into_inner());
-        if spare.as_ref().is_some_and(|(_, since)| since.elapsed() >= DISPLAY_LINGER) {
+        if spare.as_ref().is_some_and(|(p, since)| since.elapsed() >= DISPLAY_LINGER || !p.stream.alive()) {
             *spare = None; // stops capture, removes the display; windows move back to the other screens
             eprintln!("virtual display removed");
         }

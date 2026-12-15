@@ -97,6 +97,11 @@ pub trait Display: Send + Sync {
 
 /// Active capture; stopped in Drop.
 pub trait Stream: Send + Sync {
+    /// false once the capture is gone for good (on Linux: the screen locked and GNOME closed the
+    /// session); such a pipeline is not reused
+    fn alive(&self) -> bool {
+        true
+    }
     fn request_keyframe(&self);
     /// change the target bitrate without restarting the stream
     fn set_bitrate(&self, kbps: u32);
@@ -134,6 +139,16 @@ mod macos;
 pub use macos::{advertise, ask_pairing, create_display, is_app_bundle, now_us, run_app, run_main_loop, set_status, start_app_mode, start_audio};
 
 #[cfg(not(target_os = "macos"))]
+mod mdns;
+
+#[cfg(target_os = "linux")]
+mod gst;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{advertise, ask_pairing, create_display, is_app_bundle, now_us, run_app, run_main_loop, set_status, start_app_mode, start_audio};
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod unsupported;
-#[cfg(not(target_os = "macos"))]
-pub use unsupported::{ask_pairing, create_display, is_app_bundle, now_us, run_app, run_main_loop, set_status, start_app_mode, start_audio};
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub use unsupported::{advertise, ask_pairing, create_display, is_app_bundle, now_us, run_app, run_main_loop, set_status, start_app_mode, start_audio};

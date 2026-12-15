@@ -6,6 +6,7 @@
 @property (nonatomic, copy) void (^onDisconnect)(void);
 @property (nonatomic, copy) void (^onKeyboard)(void);
 @property (nonatomic) BOOL connected;           // adds a "Disconnect" row
+@property (nonatomic, copy) NSString *connectedName; // the computer of the running session: marked "Connected"
 @property (nonatomic, copy) NSString *message;  // status line under the title
 @property (nonatomic, copy) NSString *autoConnectName; // connect to this computer as soon as it appears
 - (void)startBrowsing;

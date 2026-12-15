@@ -23,4 +23,24 @@ fn main() {
             println!("cargo:rustc-link-lib=framework={fw}");
         }
     }
+    if os == "linux" {
+        // GStreamer runtime libraries, linked by their versioned names (no -dev packages needed)
+        // direct PipeWire capture (frames + cursor metadata): needs libpipewire-0.3-dev
+        println!("cargo:rerun-if-changed=src/platform/linux_pw.c");
+        let pc = std::process::Command::new("pkg-config").args(["--cflags", "libpipewire-0.3"]).output().expect("pkg-config");
+        let mut b = cc::Build::new();
+        b.file("src/platform/linux_pw.c").opt_level(3).flag("-Wall").flag("-Wno-unused-parameter");
+        for f in String::from_utf8_lossy(&pc.stdout).split_whitespace() {
+            if let Some(i) = f.strip_prefix("-I") {
+                b.include(i);
+            } else {
+                b.flag(f);
+            }
+        }
+        b.compile("ipd_pw");
+        println!("cargo:rustc-link-lib=pipewire-0.3");
+        for lib in ["gstreamer-1.0", "gstapp-1.0", "gstvideo-1.0", "gobject-2.0", "glib-2.0"] {
+            println!("cargo:rustc-link-lib=dylib:+verbatim=lib{lib}.so.0");
+        }
+    }
 }

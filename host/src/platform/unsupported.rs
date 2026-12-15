@@ -1,6 +1,6 @@
 //! Stub for Linux/Windows until adapters exist:
-//! Linux — PipeWire + a virtual output (evdi / compositor) + VAAPI/x264 + uinput;
 //! Windows — IddCx driver + DXGI Desktop Duplication + Media Foundation/NVENC + SendInput.
+pub use super::mdns::advertise;
 use super::{AudioCapture, AudioPacket, Display, DisplayOptions};
 use std::sync::mpsc::SyncSender;
 use anyhow::{bail, Result};
@@ -44,21 +44,3 @@ pub fn start_audio(_muted: bool, _tx: SyncSender<AudioPacket>) -> Result<Box<dyn
     bail!("no audio capture for {} yet", std::env::consts::OS)
 }
 
-/// Announces a service with a pure-Rust responder. It needs a host name of its own: announcing the
-/// machine's real name next to the system responder can make the OS rename the computer.
-pub fn advertise(name: &str, service_type: &str, port: u16, txt: &[(&str, &str)]) -> Result<()> {
-    use std::sync::OnceLock;
-    static DAEMON: OnceLock<mdns_sd::ServiceDaemon> = OnceLock::new();
-    let daemon = match DAEMON.get() {
-        Some(d) => d,
-        None => {
-            let d = mdns_sd::ServiceDaemon::new()?;
-            DAEMON.get_or_init(|| d)
-        }
-    };
-    let id = txt.iter().find(|(k, _)| *k == "id").map(|(_, v)| *v).unwrap_or("host");
-    let info = mdns_sd::ServiceInfo::new(&format!("{service_type}.local."), name, &format!("ipd-{id}.local."), "", port, txt)?
-        .enable_addr_auto();
-    daemon.register(info)?;
-    Ok(())
-}

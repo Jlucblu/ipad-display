@@ -111,7 +111,12 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 
 - (void)willEnterForeground {
     // back from the lock screen: look for computers again and return to the last one
-    if (!_client.connected) _picker.autoConnectName = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
+    if (!_client.connected) {
+        _picker.autoConnectName = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
+        // the session ended while in the background, where the client reports no status: the picker
+        // still thought it was connected, which blocks the automatic return (and left a black screen)
+        [self ipdClientStatusChanged:NSLocalizedString(@"Waiting for host…", nil)];
+    }
     [_picker startBrowsing];
     [self advertise];
 }
@@ -157,6 +162,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 - (void)ipdClientConnectedTo:(NSString *)host usb:(BOOL)usb {
     // remember the computer whichever way we reached it: the cable's computer is the one to return to
     [NSUserDefaults.standardUserDefaults setObject:host forKey:kLastHostKey];
+    _picker.connectedName = host;
     _userDisconnected = NO;
 }
 
@@ -276,6 +282,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
         return;
     }
     _picker.connected = NO;
+    _picker.connectedName = nil;
     if (!ours) _picker.message = status;
     [self showPicker];
     [self tryAutoReturn]; // the session ended: head back to the last computer (after a grace period)

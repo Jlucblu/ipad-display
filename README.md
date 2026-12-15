@@ -4,7 +4,7 @@ Use an old iPad as a low-latency USB second monitor.
 
 **Stack:** Rust host with per-OS adapters (macOS: `CGVirtualDisplay` + ScreenCaptureKit + VideoToolbox H.264 + CGEvent + Core Audio tap),
 transport over usbmuxd, Objective-C client for iOS 10 (`AVSampleBufferDisplayLayer`, RemoteIO).
-Host status: macOS ✅ · Windows, Linux — planned.
+Host status: macOS ✅ · Linux (GNOME on Wayland) ✅ · Windows — planned.
 
 ## Tested on
 
@@ -77,6 +77,21 @@ two-finger pan — scroll · three-finger tap — switch sound between iPad and 
 
 **Limitations:** the A6X decoder handles H.264 up to level 4.2, so the default stream is 1664×1248
 (native 2048×1536 goes black). `CGVirtualDisplay` is a private macOS API. System audio capture needs macOS 14.2+.
+
+## Linux host (GNOME on Wayland)
+
+Uses Mutter's own D-Bus APIs (virtual monitor, input), PipeWire for capture and GStreamer for H.264
+(VA-API on AMD/Intel, x264 otherwise). No root and no portal dialogs; the iPad connects over Wi-Fi.
+
+```sh
+sudo apt install libpipewire-0.3-dev libspa-0.2-dev gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-pipewire
+(cd host && cargo build --release)
+host/target/release/ipd-host --pair     # --pair: accept new iPads without asking in the terminal
+```
+
+The iPad's monitor appears to the right of the others at 200%; arrange it in Settings → Displays.
+If GNOME's text scaling is above 100%, the default size grows by it so apps get the same room as from a Mac.
+Three-finger swipes: ←/→ workspaces, ↑ overview, ↓ app grid.
 
 ## Backlog
 

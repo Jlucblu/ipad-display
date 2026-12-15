@@ -2,6 +2,40 @@
 
 ## Done
 
+### 2026-12-15
+- **Linux host (GNOME on Wayland)** — `host/src/platform/linux.rs`, no root, no portal dialogs:
+  - virtual monitor through Mutter's own D-Bus API (`ScreenCast.RecordVirtual`, a real monitor of the
+    desktop), input through `RemoteDesktop` (absolute pointer, buttons, scroll, keycodes and keysyms);
+  - capture straight from PipeWire (`linux_pw.c`): frames plus the cursor as metadata, blended in by the
+    host — the real cursor (shape changes, the laptop's own mouse) and 60 fps when only the cursor moves
+    (Mutter's embedded cursor sends nothing then, and `pipewiresrc` drops cursor-only buffers);
+  - GStreamer for encoding only: `appsrc → vapostproc → vah264enc` (VA-API, AMD/Intel), x264 fallback
+    (`IPD_ENCODER=x264`); GStreamer is called through a small FFI (`gst.rs`) linked against the
+    runtime `.so.0` files; PipeWire needs `libpipewire-0.3-dev` to build;
+  - HiDPI: the monitor runs at scale 2 (1024×768 pt = 2048×1536 px, like the Mac); with GNOME's text
+    scaling above 1 the default size grows by it (1.25 → 1280×960 pt) so apps get the same room;
+  - monitor layout kept: Mutter treats each virtual monitor as a new setup and resets every screen to its
+    defaults, so the host applies a temporary config that restores the other monitors as they were;
+  - after any monitor reconfiguration the PipeWire consumer reconnects (Mutter otherwise drops to a few fps);
+  - screen lock: GNOME closes the remote-desktop session; the host notices, ends the session and creates a
+    new display when the iPad comes back (dead pipelines are no longer reused);
+  - system audio: the default sink's monitor through PipeWire, the computer muted with `wpctl`;
+  - three-finger swipes map to GNOME: ←/→ workspaces (Super+PageUp/PageDown), ↑ overview, ↓ app grid.
+  Measured on a Ryzen laptop (Radeon 680M) over a local loopback client: 58–60 fps, 12–14 ms
+  capture → sent, 0.1–0.2 Mbit/s for a moving cursor on a still screen; the iPad over 5 GHz Wi-Fi 13–26 ms.
+- **VA-API bitrate changes** restart the encoder's sequence (a full keyframe): small changes now wait for a
+  keyframe that is sent anyway; only a sharp drop (40%+) goes through at once, at most every 3 s. Before,
+  each Wi-Fi back-off produced a keyframe that caused the next back-off (37 changes in one session).
+- **Bonjour withdrawal on exit** (mdns-sd hosts): SIGINT/SIGTERM unregister the service first, so the iPad
+  does not list a computer that is gone.
+- **`ipd-probe`** (`host/src/bin`): a test client written from PROTOCOL.md that plays the iPad's part —
+  pairing, HELLO, TCP/UDP media, input — and prints the stats; `--out` saves the video as Annex B.
+- **iPad client** (to build and test on a Mac):
+  - the computer of the running session is marked **Connected** in the picker (was "Paired");
+  - fixed: after the app went to the background and came back, the iPad stayed on a black screen and did
+    not return to the computer. The session ended while in the background, where the client reports no
+    status, so the picker still believed it was connected and the automatic return never fired.
+
 ### 2026-12-14
 - **macOS host as a menu-bar app:** `host/macos/make-app.sh --install` builds *iPad Display Host.app* (icon,
   `LSUIElement`, signed). Screen Recording, System Audio Recording and Accessibility belong to the app, not the
@@ -98,14 +132,18 @@
 1. **"Switch / Charge only"** prompt when another computer is plugged in during a session — written,
    not yet tested (needs a second computer with the host).
 2. **Host-initiated connection and switching.** A computer can "knock" over Wi-Fi; the iPad asks before
-   switching from another computer.
+   switching from another computer. Also a safety net for reconnects: a host with no session knocks on the
+   last iPad (seen 2026-12-15: an iPad that missed its automatic return was brought back this way). Needs
+   the client to refuse knocks after the user tapped "Disconnect".
+   *Check on the Mac first:* the client changes of 2026-12-15 (Connected label, return after background).
 3. ~~**Low-latency Wi-Fi transport.**~~ done 2026-12-12 (UDP). Still possible: UDP with FEC and NACK, late frames dropped instead of retransmitted,
    intra-refresh instead of large keyframes. TCP turns a 1–2 s Wi-Fi blip into a multi-second stall.
 4. ~~**On-screen keyboard**~~ done 2026-12-12.
 5. ~~**macOS host as an app.**~~ done 2026-12-14.
 6. **Windows host** (IddCx virtual display, DXGI Desktop Duplication, Media Foundation, SendInput,
    WASAPI loopback). Required.
-7. **Linux host** (PipeWire, virtual output, VAAPI/x264, uinput).
+7. ~~**Linux host**~~ done 2026-12-15 for GNOME on Wayland. Other compositors (KDE, wlroots) would need
+   their own virtual-output and input paths.
 
 ## Known issues
 - Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays
@@ -122,7 +160,16 @@
 - The iOS 10 keyboard covers about half the screen; the split / undocked keyboard (hold the hide key) is smaller.
 - Wi-Fi → cable switch shows a short hitch (new session waits for a keyframe); could keep both links until the first USB frame.
 - Over Wi-Fi the iPad's first connection after a pause can take a few seconds (display creation + capture start).
-- The Linux/Windows Bonjour path (mdns-sd) is written but not compiled yet.
+- The mdns-sd Bonjour path works on Linux; not yet built on Windows.
+- Linux: the virtual monitor's connector serial changes every session, so GNOME never remembers its
+  settings; the host restores the layout itself (temporary config). Window positions on the iPad's monitor
+  are not restored after a reconnect (decided: not worth a GNOME Shell extension).
+- Linux: GNOME's UI font (11 pt at 96 dpi ≈ 14.7 px) is larger than macOS's 13 px, so app chrome looks
+  bigger on the iPad than from a Mac; web content is the same size. GNOME has no per-monitor font size —
+  use `--display` for the iPad's size, or a 10 pt interface font (`gsettings set
+  org.gnome.desktop.interface font-name 'Ubuntu Sans 10'`).
+- Linux: a slight cursor lag on fast moves (frames are paced to the frame time); acceptable for now.
+- Linux: the first large keyframe over Wi-Fi sometimes needs a UDP resync (2–5 s) right after connecting.
 - Wi-Fi: occasional 1–2 s stalls when the iPad radio drops out (seen with RTT jumping to 100+ ms).
 - Sharp full-screen changes can spike latency to 50–60 ms even over USB (large frames).
 - `CGVirtualDisplay` is a private macOS API and may break in future macOS versions.
