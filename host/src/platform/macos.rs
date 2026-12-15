@@ -5,7 +5,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 
 type ConfigCb = extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize);
-type FrameCb = extern "C" fn(*mut c_void, *const u8, usize, u64, i32);
+type FrameCb = extern "C" fn(*mut c_void, *const u8, usize, u64, i32, i64, i32);
 type AudioCb = extern "C" fn(*mut c_void, *const i16, usize, u32, u32);
 
 #[repr(C)]
@@ -33,6 +33,8 @@ extern "C" {
         err: *mut c_char, err_len: usize,
     ) -> *mut c_void;
     fn ipd_mac_stream_request_keyframe(h: *mut c_void);
+    fn ipd_mac_stream_request_recovery(h: *mut c_void) -> i32;
+    fn ipd_mac_stream_ack_ltr(h: *mut c_void, token: i64);
     fn ipd_mac_stream_set_bitrate(h: *mut c_void, kbps: u32);
     fn ipd_mac_stream_stop(h: *mut c_void);
     fn ipd_mac_pointer(display: u32, action: i32, button: i32, x: f64, y: f64);
@@ -185,6 +187,12 @@ impl Stream for MacStream {
     fn request_keyframe(&self) {
         unsafe { ipd_mac_stream_request_keyframe(self.handle) }
     }
+    fn request_recovery(&self) -> bool {
+        unsafe { ipd_mac_stream_request_recovery(self.handle) != 0 }
+    }
+    fn ack_ltr(&self, token: i64) {
+        unsafe { ipd_mac_stream_ack_ltr(self.handle, token) }
+    }
     fn set_bitrate(&self, kbps: u32) {
         unsafe { ipd_mac_stream_set_bitrate(self.handle, kbps) }
     }
@@ -231,10 +239,10 @@ extern "C" fn on_config(ctx: *mut c_void, sps: *const u8, sps_len: usize, pps: *
     sink.push_config(Event::Config { sps, pps });
 }
 
-extern "C" fn on_frame(ctx: *mut c_void, data: *const u8, len: usize, capture_us: u64, key: i32) {
+extern "C" fn on_frame(ctx: *mut c_void, data: *const u8, len: usize, capture_us: u64, key: i32, ltr: i64, recovery: i32) {
     let sink = unsafe { &*(ctx as *const Sink) };
     let data = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
-    sink.push_frame(Event::Frame { data, capture_us, keyframe: key != 0 });
+    sink.push_frame(Event::Frame { data, capture_us, keyframe: key != 0, ltr: (ltr >= 0).then_some(ltr), recovery: recovery != 0 });
 }
 
 // ---------- system audio ----------

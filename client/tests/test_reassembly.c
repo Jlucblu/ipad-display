@@ -38,9 +38,9 @@ static void put16(uint8_t *p, uint16_t v) { p[0] = v >> 8; p[1] = (uint8_t)v; }
 static void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
 
 // chunks of a group, then its parity (when the group has more than one chunk)
-static Bodies packetize(uint32_t id, bool key, size_t len) {
+static Bodies packetizeF(uint32_t id, uint8_t flags, size_t len) {
+    bool key = flags & 1;
     uint8_t *pay = payloadOf(id, key, len);
-    uint8_t flags = key ? 3 : 0;
     int count = len ? (int)((len + IPD_UDP_CHUNK - 1) / IPD_UDP_CHUNK) : 1;
     Bodies out = {calloc((size_t)count * 2 + 2, sizeof(Body)), 0};
     for (int g = 0; g * IPD_UDP_GROUP < count; g++) {
@@ -70,6 +70,7 @@ static Bodies packetize(uint32_t id, bool key, size_t len) {
     free(pay);
     return out;
 }
+static Bodies packetize(uint32_t id, bool key, size_t len) { return packetizeF(id, key ? 3 : 0, len); }
 static void freeBodies(Bodies *bs) { for (int i = 0; i < bs->n; i++) free(bs->v[i].b); free(bs->v); bs->v = NULL; bs->n = 0; }
 static const Body *chunk(const Bodies *bs, uint16_t idx) {
     for (int i = 0; i < bs->n; i++) if (!bs->v[i].parity && bs->v[i].idx == idx) return &bs->v[i];
@@ -118,18 +119,20 @@ static void cDeliver(void *ctx, uint32_t id, uint8_t flags, const uint8_t *data,
         if (len != want || memcmp(p, data, len) != 0) c->corrupt++;
         free(p);
     }
-    bool key = flags & 1;
+    bool key = flags & 1, recovery = flags & 4;
     if (flags & 2) {
         const uint8_t *sps, *pps; size_t sl, pl, pre;
         if (ipd_split_config(data, len, &sps, &sl, &pps, &pl, &pre)) c->haveFormat = true;
     }
     bool req = false;
-    if (!ipd_keywait_frame(&c->kw, c->haveFormat, key, c->now, &req)) {
+    if (!ipd_keywait_frame(&c->kw, c->haveFormat, flags, c->now, &req)) {
         if (req) requestKey(c);
         return;
     }
-    // a P-frame decodes only right after the frame before it
-    if (!key && (!c->decoderOk || id != c->lastDecoded + 1)) c->decoderBroken++;
+    // a P-frame decodes only right after the frame before it; a recovery frame only refers to frames the
+    // decoder has (long-term references), which a reset decoder has lost
+    if (recovery && !key) { if (!c->decoderOk) c->decoderBroken++; }
+    else if (!key && (!c->decoderOk || id != c->lastDecoded + 1)) c->decoderBroken++;
     c->decoderOk = true;
     c->lastDecoded = id;
     if (c->decoded < MAXREC) c->decodedAt[c->decoded] = c->now;
@@ -176,6 +179,14 @@ static double sendFrame(Client *c, uint32_t id, bool key, size_t len, double t, 
         feed(c, &bs.v[i], t);
         t += 0.0002;
     }
+    freeBodies(&bs);
+    return t;
+}
+// a recovery frame (flags bit 2): a P-frame that refers only to frames the client has shown
+static double sendRecovery(Client *c, uint32_t id, size_t len, double t) {
+    noteSent(c, id, false, len);
+    Bodies bs = packetizeF(id, 4, len);
+    for (int i = 0; i < bs.n; i++) { tickTo(c, t); feed(c, &bs.v[i], t); t += 0.0002; }
     freeBodies(&bs);
     return t;
 }
@@ -578,6 +589,59 @@ static void n8_keywait_rate_limit(void) {
     CHECK(!ipd_keywait_frame(&w, true, false, 101.13, &r) && r, "a new wait does not request at once");
 }
 
+// ======================= recovery frames (long-term references, flags bit 2) =======================
+
+// L1: after a loss the host answers with a small recovery frame instead of a keyframe: it ends the wait.
+static void l1_recovery_frame_ends_the_wait(void) {
+    Client *c = newClient(100);
+    double t = sendFrame(c, 1, true, K_LEN, 100, dropNone, NULL);
+    t = sendFrame(c, 2, false, P_LEN, t + FPS_DT, dropNone, NULL);
+    t = sendFrame(c, 3, false, P_LEN, t + FPS_DT, dropAll, NULL); // lost
+    t = sendFrame(c, 4, false, P_LEN, t + FPS_DT, dropNone, NULL);
+    tickTo(c, t + 0.2); // given up: waiting
+    CHECK(c->kw.waiting, "not waiting after the loss");
+    t = sendRecovery(c, 5, P_LEN, t + 0.2);
+    t = sendFrame(c, 6, false, P_LEN, t + FPS_DT, dropNone, NULL);
+    tickTo(c, t + 0.01);
+    CHECK(indexOfDelivered(c, 5) >= 0 && indexOfDelivered(c, 6) >= 0, "recovery frame 5 and frame 6 must follow");
+    CHECK(!c->kw.waiting, "still waiting after the recovery frame");
+    CHECK(c->decoderBroken == 0, "decoder broken");
+    CHECK(c->decoded == 4, "decoded %d frames, want 1, 2, 5, 6", c->decoded);
+    freeClient(c);
+}
+
+// L2: like a keyframe, a complete recovery frame jumps over an older frame that is stuck.
+static void l2_recovery_frame_jumps_over_gap(void) {
+    Client *c = newClient(100);
+    double t = sendFrame(c, 1, true, K_LEN, 100, dropNone, NULL);
+    int drop[] = {0, 1, -1};
+    t = sendFrame(c, 2, false, P_LEN, t + FPS_DT, dropChunks, drop); // stuck
+    t = sendRecovery(c, 3, P_LEN, t + 0.005);
+    tickTo(c, t + 0.001);
+    CHECK(indexOfDelivered(c, 3) >= 0, "recovery frame 3 not delivered over the gap");
+    CHECK(indexOfDelivered(c, 2) < 0, "frame 2 delivered late");
+    CHECK(c->decoderBroken == 0, "decoder broken");
+    freeClient(c);
+}
+
+// L3: a decoder that was reset (the display layer failed, or no format yet) has no references: only a
+// real keyframe helps, and its requests say so.
+static void l3_reset_decoder_needs_a_keyframe(void) {
+    IPDKeyWait w = {.waiting = true};
+    bool r = false;
+    CHECK(ipd_keywait_frame(&w, true, 4, 100.0, &r), "recovery frame refused by an intact decoder");
+    CHECK(!w.waiting, "still waiting");
+    w.waiting = true; w.needKeyframe = true; r = false;
+    CHECK(!ipd_keywait_frame(&w, true, 4, 101.0, &r), "recovery frame accepted by a reset decoder");
+    CHECK(r, "no request");
+    CHECK(!ipd_keywait_frame(&w, true, 0, 101.5, &r), "P-frame accepted");
+    CHECK(ipd_keywait_frame(&w, true, 3, 102.0, &r), "keyframe refused");
+    CHECK(!w.waiting && !w.needKeyframe, "keyframe did not end the reset");
+    CHECK(ipd_keywait_frame(&w, true, 0, 102.02, &r), "P-frame after the keyframe refused");
+    IPDKeyWait f = {.waiting = true};
+    CHECK(!ipd_keywait_frame(&f, false, 4, 103.0, &r), "recovery frame accepted without a format");
+}
+
 // ======================= scenarios: a simulated host and Wi-Fi =======================
 
 typedef struct { double t; uint64_t seq; int kind; Body body; uint32_t frame; uint16_t idx[48]; uint16_t n; } Ev;
@@ -775,6 +839,9 @@ static const Test tests[] = {
     {"n6_lost_keyframe_is_requested_again", n6_lost_keyframe_is_requested_again},
     {"n7_silence_is_not_loss", n7_silence_is_not_loss},
     {"n8_keywait_rate_limit", n8_keywait_rate_limit},
+    {"l1_recovery_frame_ends_the_wait", l1_recovery_frame_ends_the_wait},
+    {"l2_recovery_frame_jumps_over_gap", l2_recovery_frame_jumps_over_gap},
+    {"l3_reset_decoder_needs_a_keyframe", l3_reset_decoder_needs_a_keyframe},
     {"s1_blackouts_like_the_log", s1_blackouts_like_the_log},
     {"s2_random_networks", s2_random_networks},
 };

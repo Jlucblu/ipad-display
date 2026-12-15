@@ -309,7 +309,10 @@
     6. ~~*The 12 Mbit/s Wi-Fi cap may be too high for the iPad 4*~~ cap lowered to 8 Mbit/s 2026-12-15
        (`--wifi-bitrate` sets it; to compare on the device: lost frames, p95, picture). — try 8 Mbit/s and compare, but only after
        1–3: they may change the picture a lot.
-    7. *Each loss costs a whole keyframe* (a burst that causes more loss) — intra-refresh / slices, see 10.3.
+    7. ~~*Each loss costs a whole keyframe*~~ done 2026-12-15 for macOS with long-term references (VideoToolbox
+       has no intra-refresh): after a loss the host sends a small recovery P-frame from a reference the
+       iPad has shown (PROTOCOL.md, Recovery frames). To check on the device: that the A6X decoder takes
+       them (otherwise the display layer fails and the client falls back to a keyframe). Was: (a burst that causes more loss) — intra-refresh / slices, see 10.3.
 
 12. ~~**Sound switch in the desktop app.**~~ done 2026-12-15 for the macOS menu ("Sound on iPad" / "Sound on
     This Computer", also between sessions); Linux and Windows when they get a menu. Where the sound plays (iPad / computer) can only be changed on

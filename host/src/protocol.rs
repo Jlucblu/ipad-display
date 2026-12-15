@@ -88,6 +88,8 @@ pub struct Hello {
     pub wants_audio: bool,
     /// flags bit 1: the client decodes Opus audio (otherwise PCM)
     pub opus: bool,
+    /// flags bit 2: the client takes recovery frames (FRAME flags bit 2) after a loss
+    pub recovery: bool,
 }
 
 impl Hello {
@@ -103,6 +105,7 @@ impl Hello {
             russian: p.get(7) == Some(&1),
             wants_audio: p.get(8).is_some_and(|f| f & 1 != 0),
             opus: p.get(8).is_some_and(|f| f & 2 != 0),
+            recovery: p.get(8).is_some_and(|f| f & 4 != 0),
         })
     }
 }

@@ -229,6 +229,10 @@ struct Stats {
     last: Window,
     /// the touch path: how pointer moves arrive and how soon a frame shows them
     input: crate::input_meter::InputMeter,
+    /// frame_id → long-term reference token of frames not yet confirmed by the client
+    ltr: HashMap<u32, i64>,
+    /// tokens of long-term references the client showed, for the encoder (the writer hands them over)
+    ltr_acks: Vec<i64>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -503,7 +507,7 @@ pub fn run(
     let stats = Mutex::new(Stats { link: if link == Link::Usb { "USB" } else { "Wi-Fi" }, ..Default::default() });
     let res = std::thread::scope(|sc| {
         let rd = sc.spawn(|| {
-            let r = reader_loop(&mut link_rx, stream, &stats, &audio, &writer, &media, &left);
+            let r = reader_loop(&mut link_rx, stream, &stats, &audio, &writer, &media, &left, hello.recovery);
             alive.store(false, Ordering::SeqCst);
             closer.lock().unwrap_or_else(|e| e.into_inner()).shutdown_conn();
             r
@@ -634,6 +638,9 @@ fn frame_shown(stats: &Mutex<Stats>, id: u32) {
         let one_way = s.rtt_us / 2;
         s.latency.push(now.saturating_sub(cap).saturating_sub(one_way));
     }
+    if let Some(token) = s.ltr.remove(&id) {
+        s.ltr_acks.push(token);
+    }
 }
 
 /// Missing chunks of a frame: u32 frame_id · u16 count · count × u16 index (NACK over TCP or UDP).
@@ -728,6 +735,10 @@ fn writer_loop(
             }
             next_power = now + 100_000;
         }
+        let acks = std::mem::take(&mut stats.lock().unwrap().ltr_acks);
+        for token in acks {
+            stream.ack_ltr(token); // the client showed it: the encoder may refer recovery frames to it
+        }
         if AUDIO_SWITCH.changed(audio_seen) {
             // switched on the iPad or in the computer's menu: apply here, tell the iPad what is in effect
             let m = audio.apply();
@@ -804,7 +815,7 @@ fn writer_loop(
                     ],
                 )?;
             }
-            Event::Frame { data, capture_us, keyframe } => {
+            Event::Frame { data, capture_us, keyframe, ltr, recovery } => {
                 if silence.silent() {
                     continue; // nobody listens; the overflow flag waits for the resume (a keyframe anyway)
                 }
@@ -835,6 +846,12 @@ fn writer_loop(
                         s.inflight.clear();
                     }
                     s.inflight.insert(frame_id, capture_us);
+                    if let Some(token) = ltr {
+                        if s.ltr.len() > 64 {
+                            s.ltr.clear(); // never confirmed (lost): the encoder makes new ones
+                        }
+                        s.ltr.insert(frame_id, token);
+                    }
                     s.input.on_frame(capture_us);
                     s.encode.push(now_us().saturating_sub(capture_us));
                     s.frames += 1;
@@ -848,7 +865,7 @@ fn writer_loop(
                             if udp_sock.is_none() {
                                 udp_sock = u.socket().ok();
                             }
-                            Some(u.prepare_frame(frame_id, keyframe, cfg, &data))
+                            Some(u.prepare_frame(frame_id, keyframe, recovery, cfg, &data))
                         }
                         None => {
                             udp_sock = None;
@@ -859,7 +876,7 @@ fn writer_loop(
                 match (prepared, udp_sock.as_ref()) {
                     // pace at ~4× the current target (at least 40 Mbit/s): fast enough not to add much delay
                     (Some(dgs), Some(sock)) => udp::send_paced(sock, &dgs, (rate.cur * 4).max(40_000))?,
-                    _ => send(w, h2c::FRAME, &[&frame_id.to_be_bytes(), &[keyframe as u8], &data])?,
+                    _ => send(w, h2c::FRAME, &[&frame_id.to_be_bytes(), &[keyframe as u8 | (recovery as u8) << 2], &data])?,
                 }
             }
         }
@@ -890,6 +907,7 @@ fn reader_loop(
     w: &Mutex<Tx>,
     media: &Media,
     left: &AtomicBool,
+    recovery_ok: bool,
 ) -> Result<()> {
     let mut typed = false;
     loop {
@@ -906,7 +924,12 @@ fn reader_loop(
                 s.last_pong_us = now;
             }
             c2h::KEYFRAME_REQ => {
-                stream.request_keyframe();
+                // payload 1: the client's decoder was reset and has no references left
+                if recovery_ok && p.first() != Some(&1) {
+                    stream.request_recovery(); // a small P-frame from a shown long-term reference
+                } else {
+                    stream.request_keyframe();
+                }
                 stats.lock().unwrap().dropped += 1; // the client lost a frame: counts for rate control
             }
             c2h::POINTER if p.len() >= 6 => {
@@ -1185,6 +1208,22 @@ mod tests {
         assert!(!s.changed(&mut seen));
         s.set(AudioMode::Ipad); // the iPad asks for what is already set: it still wants an answer
         assert!(s.changed(&mut seen));
+    }
+
+    #[test]
+    fn shown_long_term_references_are_acknowledged_once() {
+        let stats = Mutex::new(Stats::default());
+        {
+            let mut s = stats.lock().unwrap();
+            s.inflight.insert(7, 1);
+            s.inflight.insert(8, 2);
+            s.ltr.insert(7, 53); // frame 7 carried LTR token 53
+        }
+        frame_shown(&stats, 8);
+        assert!(stats.lock().unwrap().ltr_acks.is_empty());
+        frame_shown(&stats, 7);
+        frame_shown(&stats, 7); // a repeated acknowledgement
+        assert_eq!(stats.lock().unwrap().ltr_acks, vec![53]);
     }
 
     #[test]

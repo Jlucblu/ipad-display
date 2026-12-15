@@ -63,7 +63,8 @@ impl UdpTx {
 
     /// Splits a frame into sealed datagrams: chunks plus one parity per group of chunks. The caller
     /// sends them (paced) without holding the lock, so audio is not held up behind a keyframe.
-    pub fn prepare_frame(&mut self, frame_id: u32, keyframe: bool, config: Option<(&[u8], &[u8])>, data: &[u8]) -> Vec<Vec<u8>> {
+    /// `recovery`: the frame refers only to a long-term reference the client showed (flags bit 2).
+    pub fn prepare_frame(&mut self, frame_id: u32, keyframe: bool, recovery: bool, config: Option<(&[u8], &[u8])>, data: &[u8]) -> Vec<Vec<u8>> {
         let mut payload = Vec::with_capacity(data.len() + 64);
         if let Some((sps, pps)) = config {
             payload.extend_from_slice(&(sps.len() as u16).to_be_bytes());
@@ -72,7 +73,7 @@ impl UdpTx {
             payload.extend_from_slice(pps);
         }
         payload.extend_from_slice(data);
-        let flags = keyframe as u8 | (config.is_some() as u8) << 1;
+        let flags = keyframe as u8 | (config.is_some() as u8) << 1 | (recovery as u8) << 2;
         let count = payload.len().div_ceil(CHUNK).max(1);
         let mut bodies = Vec::with_capacity(count);
         for (i, piece) in payload.chunks(CHUNK).enumerate() {
@@ -187,6 +188,16 @@ pub fn send_paced(sock: &UdpSocket, dgs: &[Vec<u8>], pace_kbps: u32) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_flags_in_the_chunk_header() {
+        let key = [3u8; 32];
+        let mut u = UdpTx::new("127.0.0.1:9".parse().unwrap(), key).unwrap();
+        let flags = |dgs: Vec<Vec<u8>>| crate::secure::open_datagram(&key, &dgs[0]).unwrap().1[9];
+        assert_eq!(flags(u.prepare_frame(1, true, false, Some((b"s", b"p")), b"frame")), 3);
+        assert_eq!(flags(u.prepare_frame(2, false, false, None, b"frame")), 0);
+        assert_eq!(flags(u.prepare_frame(3, false, true, None, b"frame")), 4); // recovery
+    }
 
     #[test]
     fn large_frames_are_paced_small_ones_are_not() {

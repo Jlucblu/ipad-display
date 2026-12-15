@@ -8,10 +8,10 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 ## Client → host
 | Type | Name | Payload |
 |---|---|---|
-| 0x01 | HELLO | u16 version · u16 screen width px · u16 screen height px · u8 max fps · *optional: u8 language (1 = Russian, otherwise English) · u8 flags (bit 0 = plays audio, bit 1 = decodes Opus)* |
+| 0x01 | HELLO | u16 version · u16 screen width px · u16 screen height px · u8 max fps · *optional: u8 language (1 = Russian, otherwise English) · u8 flags (bit 0 = plays audio, bit 1 = decodes Opus, bit 2 = takes recovery frames)* |
 | 0x02 | FRAME_SHOWN | u32 frame_id — the frame was handed to the display layer |
 | 0x03 | PONG | u64 — echo of the PING value |
-| 0x04 | KEYFRAME_REQ | — (decoder error, a keyframe is needed) |
+| 0x04 | KEYFRAME_REQ | *optional: u8 1 = the decoder was reset and needs a real keyframe* — a frame was lost (see Recovery frames) |
 | 0x05 | POINTER | u8 action (0 move, 1 down, 2 up) · u8 button (0 left, 1 right, 2 middle) · u16 x · u16 y (0..65535, screen fraction) · *optional: u32 client clock, ms (send time; the host measures how evenly moves arrive) · u16 press number (see UDP input)* |
 | 0x06 | SCROLL | i16 dx · i16 dy — content offset as a screen fraction × 32767; dy > 0 moves content down |
 | 0x07 | AUDIO_MODE | u8 where audio plays: 0 computer, 1 iPad |
@@ -25,7 +25,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | Type | Name | Payload |
 |---|---|---|
 | 0x81 | CONFIG | u16 width · u16 height · u16 len · SPS · u16 len · PPS |
-| 0x82 | FRAME | u32 frame_id · u8 flags (bit 0 = keyframe) · H.264 AVCC (NAL units with 4-byte lengths) |
+| 0x82 | FRAME | u32 frame_id · u8 flags (bit 0 = keyframe, bit 2 = recovery frame) · H.264 AVCC (NAL units with 4-byte lengths) |
 | 0x83 | PING | u64 host time, µs |
 | 0x84 | STATS | UTF-8 line for the overlay, in the client's language |
 | 0x85 | AUDIO_CONFIG | u32 sample rate · u8 channels · *optional: u8 codec (0 PCM, 1 Opus)* — sent before the first AUDIO and on change |
@@ -86,7 +86,7 @@ nonce = seq as u64 little-endian, then 0x75, then zeros. Bodies:
 
 | kind | Body |
 |---|---|
-| 1 video chunk | u32 frame_id · u16 index · u16 count · u8 flags (bit 0 keyframe, bit 1 config prefix) · u32 frame length · ≤1200 B |
+| 1 video chunk | u32 frame_id · u16 index · u16 count · u8 flags (bit 0 keyframe, bit 1 config prefix, bit 2 recovery frame) · u32 frame length · ≤1200 B |
 | 2 parity | the chunk header (index = first chunk of the group) · u16 chunks in group · XOR of those chunks (zero-padded), ≤1200 B |
 | 3 audio | u32 seq · payload as in AUDIO (a gap in seq: Opus conceals up to 5 lost packets) |
 | 4 probe | — (sent once after UDP_READY) |
@@ -99,6 +99,17 @@ order; a complete keyframe skips older gaps. When the next frame is still missin
 one was shown (400 ms if it is a keyframe), the client drops it together with every frame that depends
 on it, asks for a keyframe (**0x04 KEYFRAME_REQ**) and shows nothing but a keyframe and the frames after
 it. It asks at most every 300 ms, and again only while video arrives with no keyframe on its way.
+
+## Recovery frames (long-term references)
+
+A lost frame used to cost a keyframe — the largest frame, the most likely to be hit by the next burst of
+loss. An encoder with long-term references (VideoToolbox on macOS) marks one now and then; the host
+tells it which of them the client has shown (FRAME_SHOWN). For a client that set HELLO flags bit 2,
+KEYFRAME_REQ then makes the next frame a **recovery frame** (flags bit 2): a P-frame that refers only to
+such a shown reference. It ends the client's wait like a keyframe and, complete, may jump older gaps. A
+client whose decoder was reset (display layer failed or flushed, back from the background, new session)
+sends KEYFRAME_REQ with payload 1 and waits for a real keyframe. host/macos/ltr-check.sh checks the
+encoder: a decoder that missed five frames reproduces the recovery frame and the frames after it.
 
 ## UDP input (network sessions)
 

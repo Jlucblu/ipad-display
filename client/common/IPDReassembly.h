@@ -38,13 +38,22 @@ void ipd_reasm_tick(IPDReasm *r, double now);
 bool ipd_split_config(const uint8_t *data, size_t length, const uint8_t **sps, size_t *spsLength,
                       const uint8_t **pps, size_t *ppsLength, size_t *prefixLength);
 
+/// Frame flags (FRAME message and UDP chunk header).
+#define IPD_FLAG_KEY 1      // keyframe
+#define IPD_FLAG_CONFIG 2   // starts with SPS/PPS (UDP)
+#define IPD_FLAG_RECOVERY 4 // refers only to a long-term reference the client has shown: ends a wait too
+
 /// The decoder's "skip to a keyframe" state (any transport).
 typedef struct {
     bool waiting;
     double lastRequest;
+    /// the decoder was reset (display layer failed or flushed): a recovery frame cannot help, only a
+    /// keyframe, and requests must say so (KEYFRAME_REQ payload 1)
+    bool needKeyframe;
 } IPDKeyWait;
 
-/// Whether a frame may go to the decoder; sets *request when a keyframe request should be sent.
-bool ipd_keywait_frame(IPDKeyWait *w, bool haveFormat, bool keyframe, double now, bool *request);
+/// Whether a frame (with these flags) may go to the decoder; sets *request when a keyframe request
+/// should be sent.
+bool ipd_keywait_frame(IPDKeyWait *w, bool haveFormat, uint8_t flags, double now, bool *request);
 
 #endif

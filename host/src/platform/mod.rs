@@ -23,7 +23,9 @@ pub enum Event {
     /// H.264 parameters (SPS/PPS) — sent before the first frame and whenever they change
     Config { sps: Vec<u8>, pps: Vec<u8> },
     /// frame in AVCC format (NAL units with 4-byte lengths)
-    Frame { data: Vec<u8>, capture_us: u64, keyframe: bool },
+    /// ltr: the encoder's long-term reference token (acknowledge it once the client showed the frame);
+    /// recovery: refers only to an acknowledged long-term reference, so it ends a client's wait like a keyframe
+    Frame { data: Vec<u8>, capture_us: u64, keyframe: bool, ltr: Option<i64>, recovery: bool },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +105,14 @@ pub trait Stream: Send + Sync {
         true
     }
     fn request_keyframe(&self);
+    /// A frame was lost: make the next frame refer to an acknowledged long-term reference (a small P-frame)
+    /// instead of a keyframe. False when the encoder cannot (a keyframe was requested instead).
+    fn request_recovery(&self) -> bool {
+        self.request_keyframe();
+        false
+    }
+    /// The client showed the frame that carried this long-term reference token.
+    fn ack_ltr(&self, _token: i64) {}
     /// change the target bitrate without restarting the stream
     fn set_bitrate(&self, kbps: u32);
     /// x, y are screen fractions 0..1

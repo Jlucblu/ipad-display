@@ -324,6 +324,7 @@ static uint32_t clientMs(void) { return (uint32_t)(uint64_t)(nowSec() * 1000.0);
     pthread_mutex_lock(&_keyLock);
     _paused = YES;
     _keyWait.waiting = true; // the frames dropped meanwhile break the chain: start again from a keyframe
+    _keyWait.needKeyframe = true; // iOS interrupts the display layer in the background
     pthread_mutex_unlock(&_keyLock);
     [_audio pause];
     if (self.connected) [self remoteLog:@"in the background: session kept, video paused"];
@@ -338,7 +339,8 @@ static uint32_t clientMs(void) { return (uint32_t)(uint64_t)(nowSec() * 1000.0);
     if (!was) return;
     [_audio resume];
     if (self.connected) {
-        [self send:C2H_KEYFRAME_REQ payload:NULL length:0]; // a static screen sends nothing that would ask
+        uint8_t needKey = 1; // the decoder may have lost its references
+        [self send:C2H_KEYFRAME_REQ payload:&needKey length:1]; // a static screen sends nothing that would ask
         [self remoteLog:@"back from the background: asking for a keyframe"];
     }
 }
@@ -729,6 +731,7 @@ static BOOL isLoopbackPeer(int fd) {
 - (void)serve:(int)fd {
     pthread_mutex_lock(&_keyLock);
     _keyWait.waiting = YES;
+    _keyWait.needKeyframe = YES; // a new decoder: no references yet
     pthread_mutex_unlock(&_keyLock);
     _firstShown = NO;
     if (_fmt) { CFRelease(_fmt); _fmt = NULL; }
@@ -743,7 +746,8 @@ static BOOL isLoopbackPeer(int fd) {
     hello[6] = _maxFps;
     // UI language iOS picked for the app: the host sends stats in the same language
     hello[7] = [NSBundle.mainBundle.preferredLocalizations.firstObject hasPrefix:@"ru"] ? 1 : 0;
-    hello[8] = (_audioEnabled ? 1 : 0) | 2; // flags: bit 0 — play system audio, bit 1 — Opus decoded here
+    // flags: bit 0 — play system audio, bit 1 — Opus decoded here, bit 2 — recovery frames understood
+    hello[8] = (_audioEnabled ? 1 : 0) | 2 | 4;
     [self send:C2H_HELLO payload:hello length:sizeof hello];
     _udpRetryAt = 0;
     if (secure) [self startUdpBeside:fd];
@@ -849,8 +853,9 @@ static void udpLog(void *ctx, const char *message) {
 - (void)reassemblyWantsKeyframe {
     pthread_mutex_lock(&_keyLock);
     BOOL paused = _paused;
+    uint8_t needKey = _keyWait.needKeyframe || !_fmt; // otherwise a recovery frame will do
     pthread_mutex_unlock(&_keyLock);
-    if (!paused) [self send:C2H_KEYFRAME_REQ payload:NULL length:0]; // in the background: asked on return
+    if (!paused) [self send:C2H_KEYFRAME_REQ payload:&needKey length:1]; // in the background: asked on return
 }
 
 - (void)startUdpBeside:(int)tcp {
@@ -939,7 +944,7 @@ static void udpLog(void *ctx, const char *message) {
     }
     uint8_t *frame = malloc(5 + len); // handleFrame wants u32 frame_id · u8 flags · AVCC
     wr32(frame, frameId);
-    frame[4] = flags & 1;
+    frame[4] = flags & (IPD_FLAG_KEY | IPD_FLAG_RECOVERY);
     memcpy(frame + 5, d, len);
     [self handleFrame:frame length:5 + len];
     free(frame);
@@ -1028,7 +1033,7 @@ static void udpLog(void *ctx, const char *message) {
 - (void)handleFrame:(const uint8_t *)p length:(size_t)n {
     if (n < 5) return;
     uint32_t frameId = rd32(p);
-    BOOL key = p[4] & 1;
+    uint8_t flags = p[4];
     const uint8_t *data = p + 5;
     size_t len = n - 5;
 
@@ -1038,11 +1043,13 @@ static void udpLog(void *ctx, const char *message) {
         [self remoteLog:@"display layer failed: %@", _layer.error.localizedDescription];
         [_layer flush];
         _keyWait.waiting = YES;
+        _keyWait.needKeyframe = YES; // flushed: the references are gone
     }
     bool request = false;
-    bool decode = ipd_keywait_frame(&_keyWait, _fmt != NULL, key, nowSec(), &request);
+    bool decode = ipd_keywait_frame(&_keyWait, _fmt != NULL, flags, nowSec(), &request);
+    uint8_t needKey = _keyWait.needKeyframe || !_fmt;
     pthread_mutex_unlock(&_keyLock);
-    if (request) [self send:C2H_KEYFRAME_REQ payload:NULL length:0];
+    if (request) [self send:C2H_KEYFRAME_REQ payload:&needKey length:1];
     if (!decode) return;
 
     CMBlockBufferRef bb = NULL;

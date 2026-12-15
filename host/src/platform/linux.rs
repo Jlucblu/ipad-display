@@ -628,7 +628,7 @@ fn pull_video(capture: &Capture, sink: &Sink, stop: &AtomicBool, dead: &AtomicBo
             (pts, Some(now)) if pts != gst::CLOCK_TIME_NONE => now.saturating_sub(pts) / 1000,
             _ => 0,
         };
-        sink.push_frame(Event::Frame { data, capture_us: now_us().saturating_sub(age_us), keyframe });
+        sink.push_frame(Event::Frame { data, capture_us: now_us().saturating_sub(age_us), keyframe, ltr: None, recovery: false });
     }
 }
 

@@ -110,11 +110,15 @@ void ipd_reasm_free(IPDReasm *r) {
 
 static bool waiting(const IPDReasm *r) { return !r->haveNext || r->waitKey; }
 
+// A frame that needs nothing lost to decode: a keyframe, or a recovery frame (flags bit 2: the host's
+// encoder refers it to a long-term reference the client has shown). Either ends a wait and may jump a gap.
+static bool restartPoint(uint8_t flags) { return flags & (IPD_FLAG_KEY | IPD_FLAG_RECOVERY); }
+
 // an incomplete keyframe older than id (the frames after it are worth keeping while it completes)
 static bool keyPendingBefore(const IPDReasm *r, uint32_t id) {
     for (int i = 0; i < IPD_UDP_SLOTS; i++) {
         const Slot *s = &r->slots[i];
-        if (s->used && (s->flags & 1) && (int32_t)(s->frameId - id) < 0) return true;
+        if (s->used && restartPoint(s->flags) && (int32_t)(s->frameId - id) < 0) return true;
     }
     return false;
 }
@@ -178,7 +182,7 @@ static void requestKeyframe(IPDReasm *r, double t) {
 static void dropUndecodable(IPDReasm *r) {
     for (int i = 0; i < IPD_UDP_SLOTS; i++) {
         Slot *s = &r->slots[i];
-        if (s->used && !(s->flags & 1) && !keyPendingBefore(r, s->frameId)) slotFree(s);
+        if (s->used && !restartPoint(s->flags) && !keyPendingBefore(r, s->frameId)) slotFree(s);
     }
 }
 
@@ -191,7 +195,7 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
             Slot *s = &slots[i];
             if (!s->used || s->have < s->count) continue;
             if (r->haveNext && !r->waitKey && s->frameId == r->next) { best = s; break; }
-            if ((s->flags & 1) && (!r->haveNext || (int32_t)(s->frameId - r->next) >= 0) &&
+            if (restartPoint(s->flags) && (!r->haveNext || (int32_t)(s->frameId - r->next) >= 0) &&
                 (!best || (int32_t)(s->frameId - best->frameId) > 0)) best = s;
         }
         if (!best) break;
@@ -199,7 +203,7 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
             for (int i = 0; i < IPD_UDP_SLOTS; i++) // drop everything older than the keyframe
                 if (slots[i].used && (int32_t)(slots[i].frameId - best->frameId) < 0) slotFree(&slots[i]);
         }
-        if (best->flags & 1) {
+        if (restartPoint(best->flags)) {
             r->waitKey = false;
             r->lastRequest = t - kKeyRequestEvery; // the next loss may ask at once
         }
@@ -217,7 +221,7 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
     for (int i = 0; i < IPD_UDP_SLOTS; i++) {
         Slot *s = &slots[i];
         if (!s->used) continue;
-        bool key = s->flags & 1;
+        bool key = restartPoint(s->flags);
         if (r->haveNext && (int32_t)(s->frameId - r->next) > 0) newer = true;
         if (s->have >= s->count) continue;
         if (key && waiting(r) && t - s->firstAt > kKeyGiveUpAfter) {
@@ -241,7 +245,7 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
     if (r->haveNext && !r->waitKey && newer) {
         Slot *s = &slots[r->next % IPD_UDP_SLOTS];
         bool have = s->used && s->frameId == r->next;
-        double patience = have && (s->flags & 1) ? kKeyGiveUpAfter : kGiveUpAfter;
+        double patience = have && restartPoint(s->flags) ? kKeyGiveUpAfter : kGiveUpAfter;
         if (t - r->nextSince > patience) {
             say(r, "UDP frame %u lost — waiting for a keyframe", r->next);
             if (have) slotFree(s);
@@ -289,15 +293,19 @@ bool ipd_split_config(const uint8_t *d, size_t len, const uint8_t **sps, size_t 
     return true;
 }
 
-bool ipd_keywait_frame(IPDKeyWait *w, bool haveFormat, bool keyframe, double now, bool *request) {
+bool ipd_keywait_frame(IPDKeyWait *w, bool haveFormat, uint8_t flags, double now, bool *request) {
     *request = false;
-    if (!haveFormat || (w->waiting && !keyframe)) {
-        if (!keyframe && now - w->lastRequest >= kKeyRequestEvery) {
+    bool key = flags & IPD_FLAG_KEY;
+    // a recovery frame refers to frames a reset decoder no longer has
+    bool restart = key || ((flags & IPD_FLAG_RECOVERY) && !w->needKeyframe);
+    if (!haveFormat || (w->waiting && !restart)) {
+        if (!key && now - w->lastRequest >= kKeyRequestEvery) {
             *request = true;
             w->lastRequest = now;
         }
         return false;
     }
+    if (key) w->needKeyframe = false;
     if (w->waiting) w->lastRequest = -1e9; // the next wait may ask at once
     w->waiting = false;
     return true;

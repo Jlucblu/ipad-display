@@ -15,7 +15,11 @@
 #include <pthread.h>
 
 typedef void (*ipd_config_cb)(void *ctx, const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len);
-typedef void (*ipd_frame_cb)(void *ctx, const uint8_t *data, size_t len, uint64_t capture_us, int keyframe);
+// ltr: the encoder's long-term reference token of this frame (-1: not one); recovery: encoded after a
+// refresh request and refers only to an acknowledged long-term reference
+typedef void (*ipd_frame_cb)(void *ctx, const uint8_t *data, size_t len, uint64_t capture_us, int keyframe, int64_t ltr, int recovery);
+// the top bit of the source refcon (capture time, µs) marks a frame encoded with ForceLTRRefresh
+#define IPD_REFRESH_BIT (1ULL << 63)
 
 // ---------- time ----------
 static uint64_t machToUs(uint64_t t) {
@@ -233,6 +237,9 @@ static CGRect gFrame; // defined below with the input code: pointer events since
     void *_ctx;
     NSData *_lastSps, *_lastPps;
     atomic_bool _forceKey;
+    atomic_bool _forceRefresh;     // a frame was lost: next frame refers to an acknowledged LTR
+    BOOL _ltr;                     // the encoder makes long-term references
+    NSMutableArray *_ltrAcks;      // @synchronized: tokens of LTR frames the client showed
     atomic_bool _stopped;
     CVPixelBufferRef _lastPb;
     uint64_t _lastFrameUs;
@@ -253,15 +260,20 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
     atomic_fetch_sub(&s->_encInFlight, 1);
     if (st != noErr && s->_encErrors++ < 5) fprintf(stderr, "encoder: output error %d\n", (int)st);
     if (st != noErr || !sb || atomic_load(&s->_stopped)) return;
-    uint64_t cap = (uint64_t)(uintptr_t)srcRefcon;
+    uint64_t ref = (uint64_t)(uintptr_t)srcRefcon;
+    uint64_t cap = ref & ~IPD_REFRESH_BIT;
 
     BOOL key = YES;
+    int64_t ltr = -1;
     CFArrayRef att = CMSampleBufferGetSampleAttachmentsArray(sb, false);
     if (att && CFArrayGetCount(att) > 0) {
         CFDictionaryRef d = CFArrayGetValueAtIndex(att, 0);
         CFBooleanRef notSync;
         if (CFDictionaryGetValueIfPresent(d, kCMSampleAttachmentKey_NotSync, (const void **)&notSync) && CFBooleanGetValue(notSync)) key = NO;
+        CFNumberRef tok = CFDictionaryGetValue(d, kVTSampleAttachmentKey_RequireLTRAcknowledgementToken);
+        if (tok) CFNumberGetValue(tok, kCFNumberSInt64Type, &ltr);
     }
+    int recovery = (ref & IPD_REFRESH_BIT) && !key; // without an acknowledged LTR the encoder makes an IDR
     if (key) {
         CMFormatDescriptionRef fd = CMSampleBufferGetFormatDescription(sb);
         const uint8_t *sps, *pps;
@@ -282,10 +294,10 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
     char *ptr = NULL;
     size_t atOffset = 0;
     if (CMBlockBufferGetDataPointer(bb, 0, &atOffset, NULL, &ptr) == noErr && atOffset == total) {
-        s->_framecb(s->_ctx, (const uint8_t *)ptr, total, cap, key);
+        s->_framecb(s->_ctx, (const uint8_t *)ptr, total, cap, key, ltr, recovery);
     } else {
         uint8_t *tmp = malloc(total);
-        if (tmp && CMBlockBufferCopyDataBytes(bb, 0, total, tmp) == noErr) s->_framecb(s->_ctx, tmp, total, cap, key);
+        if (tmp && CMBlockBufferCopyDataBytes(bb, 0, total, tmp) == noErr) s->_framecb(s->_ctx, tmp, total, cap, key, ltr, recovery);
         free(tmp);
     }
 }
@@ -293,11 +305,26 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
 @implementation IPDStream
 
 - (void)encode:(CVPixelBufferRef)pb captureUs:(uint64_t)cap {
-    NSDictionary *props = nil;
-    if (atomic_exchange(&_forceKey, false)) props = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
+    NSMutableDictionary *props = [NSMutableDictionary dictionary];
+    uint64_t ref = cap;
+    if (atomic_exchange(&_forceKey, false)) {
+        props[(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame] = @YES;
+        atomic_store(&_forceRefresh, false); // a keyframe repairs everything
+    } else if (atomic_exchange(&_forceRefresh, false) && _ltr) {
+        props[(__bridge NSString *)kVTEncodeFrameOptionKey_ForceLTRRefresh] = @YES;
+        ref |= IPD_REFRESH_BIT;
+    }
+    if (_ltr) {
+        @synchronized (_ltrAcks) {
+            if (_ltrAcks.count) {
+                props[(__bridge NSString *)kVTEncodeFrameOptionKey_AcknowledgedLTRTokens] = [_ltrAcks copy];
+                [_ltrAcks removeAllObjects];
+            }
+        }
+    }
     CMTime pts = CMClockGetTime(CMClockGetHostTimeClock());
     atomic_fetch_add(&_encInFlight, 1);
-    OSStatus st = VTCompressionSessionEncodeFrame(_enc, pb, pts, kCMTimeInvalid, (__bridge CFDictionaryRef)props, (void *)(uintptr_t)cap, NULL);
+    OSStatus st = VTCompressionSessionEncodeFrame(_enc, pb, pts, kCMTimeInvalid, props.count ? (__bridge CFDictionaryRef)props : NULL, (void *)(uintptr_t)ref, NULL);
     if (st != noErr) {
         atomic_fetch_sub(&_encInFlight, 1);
         if (_encErrors++ < 5) fprintf(stderr, "encoder: EncodeFrame failed (%d)\n", (int)st);
@@ -372,7 +399,7 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
     }
     if (!_lastPb) return;
     uint64_t now = ipd_mac_now_us(), idle = now - _lastFrameUs;
-    BOOL force = atomic_load(&_forceKey) && idle > 50000;
+    BOOL force = (atomic_load(&_forceKey) || atomic_load(&_forceRefresh)) && idle > 50000; // a static screen sends no frame that would carry it
     if (force || (idle > 120000 && _refreshes < 2)) {
         _refreshes++;
         _lastFrameUs = now;
@@ -458,8 +485,13 @@ void *ipd_mac_stream_start(uint32_t displayID, uint32_t w, uint32_t h, uint32_t 
         setProp(e, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(kbps * 1000));
         setProp(e, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFTypeRef)@[@(kbps * 1000 / 8 * 3 / 2), @1]);
         if (!lowLatency) setProp(e, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFTypeRef)@0);
+        // long-term references: after a loss the next frame refers to one the client has shown instead of
+        // being a keyframe (host/macos/ltr-check.sh shows it on this encoder)
+        s->_ltrAcks = [NSMutableArray array];
+        if (@available(macOS 12.0, *)) s->_ltr = lowLatency && VTSessionSetProperty(e, kVTCompressionPropertyKey_EnableLTR, kCFBooleanTrue) == noErr;
         VTCompressionSessionPrepareToEncodeFrames(e);
-        fprintf(stderr, "encoder: H.264 %ux%u, %s\n", w, h, lowLatency ? "low-latency rate control" : "normal rate control (low-latency unavailable)");
+        fprintf(stderr, "encoder: H.264 %ux%u, %s%s\n", w, h, lowLatency ? "low-latency rate control" : "normal rate control (low-latency unavailable)",
+                s->_ltr ? ", long-term references" : "");
 
         // --- capture ---
         __block SCDisplay *target = nil;
@@ -530,6 +562,24 @@ void ipd_mac_stream_set_bitrate(void *h, uint32_t kbps) {
 void ipd_mac_stream_request_keyframe(void *h) {
     IPDStream *s = (__bridge IPDStream *)h;
     atomic_store(&s->_forceKey, true);
+}
+
+// A frame was lost: the next one refers to an acknowledged long-term reference (a keyframe if there is
+// none yet). Returns 0 when the encoder has no long-term references (a keyframe is requested instead).
+int ipd_mac_stream_request_recovery(void *h) {
+    IPDStream *s = (__bridge IPDStream *)h;
+    if (!s->_ltr) { atomic_store(&s->_forceKey, true); return 0; }
+    atomic_store(&s->_forceRefresh, true);
+    return 1;
+}
+
+// The client showed the frame that carried this long-term reference token.
+void ipd_mac_stream_ack_ltr(void *h, int64_t token) {
+    IPDStream *s = (__bridge IPDStream *)h;
+    if (!s->_ltr) return;
+    @synchronized (s->_ltrAcks) {
+        if (s->_ltrAcks.count < 16) [s->_ltrAcks addObject:@(token)];
+    }
 }
 
 void ipd_mac_stream_stop(void *h) {
