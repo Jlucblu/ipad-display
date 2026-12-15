@@ -882,3 +882,113 @@ void ipd_mac_key_text(const uint16_t *s, size_t n) {
         i += len;
     }
 }
+
+// ---------- Bonjour browsing (iPads for the safety net; works without a run loop) ----------
+#include <sys/select.h>
+#include <arpa/inet.h>
+
+typedef struct {
+    char name[128];
+    char addr[64];
+    uint16_t port;
+    char txt[512]; // "key=value" lines
+} ipd_found_t;
+
+typedef struct {
+    ipd_found_t *items;
+    uint32_t ifaces[64];
+    int count, max;
+    BOOL got;
+} ipd_browse_ctx;
+
+static double ipdNowSec(void) { return ipd_mac_now_us() / 1e6; }
+
+// Hands the service's answers to its callbacks for up to `seconds`, or until *stop is set.
+static void ipdPump(DNSServiceRef ref, double seconds, BOOL *stop) {
+    int fd = DNSServiceRefSockFD(ref);
+    double end = ipdNowSec() + seconds;
+    for (;;) {
+        double left = end - ipdNowSec();
+        if (left <= 0 || (stop && *stop)) return;
+        fd_set s;
+        FD_ZERO(&s);
+        FD_SET(fd, &s);
+        struct timeval tv = {(time_t)left, (suseconds_t)((left - (time_t)left) * 1e6)};
+        int r = select(fd + 1, &s, NULL, NULL, &tv);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) return;
+        if (DNSServiceProcessResult(ref) != kDNSServiceErr_NoError) return;
+    }
+}
+
+static void ipdBrowseCb(DNSServiceRef ref, DNSServiceFlags flags, uint32_t iface, DNSServiceErrorType err,
+                        const char *name, const char *type, const char *domain, void *c) {
+    ipd_browse_ctx *ctx = c;
+    if (err || !(flags & kDNSServiceFlagsAdd) || ctx->count >= ctx->max) return;
+    for (int i = 0; i < ctx->count; i++) if (!strcmp(ctx->items[i].name, name)) return;
+    ipd_found_t *f = &ctx->items[ctx->count];
+    memset(f, 0, sizeof *f);
+    strlcpy(f->name, name, sizeof f->name);
+    ctx->ifaces[ctx->count] = iface;
+    ctx->count++;
+}
+
+typedef struct {
+    ipd_found_t *f;
+    char host[256];
+    BOOL done;
+} ipd_resolve_ctx;
+
+static void ipdResolveCb(DNSServiceRef ref, DNSServiceFlags flags, uint32_t iface, DNSServiceErrorType err,
+                         const char *fullname, const char *host, uint16_t port, uint16_t txtLen,
+                         const unsigned char *txt, void *c) {
+    ipd_resolve_ctx *ctx = c;
+    ctx->done = YES;
+    if (err) return;
+    strlcpy(ctx->host, host, sizeof ctx->host);
+    ctx->f->port = ntohs(port);
+    size_t used = 0;
+    for (uint16_t i = 0; i < TXTRecordGetCount(txtLen, txt); i++) {
+        char key[256];
+        uint8_t vlen = 0;
+        const void *val = NULL;
+        if (TXTRecordGetItemAtIndex(txtLen, txt, i, sizeof key, key, &vlen, &val) != kDNSServiceErr_NoError) continue;
+        int n = snprintf(ctx->f->txt + used, sizeof ctx->f->txt - used, "%s=%.*s\n", key, val ? (int)vlen : 0, val ? (const char *)val : "");
+        if (n < 0 || (size_t)n >= sizeof ctx->f->txt - used) break;
+        used += n;
+    }
+}
+
+static void ipdAddrCb(DNSServiceRef ref, DNSServiceFlags flags, uint32_t iface, DNSServiceErrorType err,
+                      const char *host, const struct sockaddr *sa, uint32_t ttl, void *c) {
+    ipd_resolve_ctx *ctx = c;
+    if (err || !sa || sa->sa_family != AF_INET) return;
+    inet_ntop(AF_INET, &((const struct sockaddr_in *)sa)->sin_addr, ctx->f->addr, sizeof ctx->f->addr);
+    ctx->done = YES;
+}
+
+// Services of `type` (e.g. "_ipad-display._tcp") found within `wait_ms`, resolved to an IPv4 address,
+// port and TXT record. Returns how many were written to out (unresolved ones are dropped).
+int ipd_mac_find_services(const char *type, ipd_found_t *out, int max, int wait_ms) {
+    ipd_browse_ctx b = {.items = out, .max = max < 64 ? max : 64};
+    DNSServiceRef ref = NULL;
+    if (DNSServiceBrowse(&ref, 0, 0, type, "local.", ipdBrowseCb, &b) != kDNSServiceErr_NoError) return 0;
+    ipdPump(ref, wait_ms / 1000.0, NULL);
+    DNSServiceRefDeallocate(ref);
+
+    int kept = 0;
+    for (int i = 0; i < b.count; i++) {
+        ipd_found_t f = out[i];
+        ipd_resolve_ctx r = {.f = &f};
+        if (DNSServiceResolve(&ref, 0, b.ifaces[i], f.name, type, "local.", ipdResolveCb, &r) != kDNSServiceErr_NoError) continue;
+        ipdPump(ref, 1.5, &r.done);
+        DNSServiceRefDeallocate(ref);
+        if (!r.host[0]) continue;
+        r.done = NO;
+        if (DNSServiceGetAddrInfo(&ref, 0, b.ifaces[i], kDNSServiceProtocol_IPv4, r.host, ipdAddrCb, &r) != kDNSServiceErr_NoError) continue;
+        ipdPump(ref, 1.5, &r.done);
+        DNSServiceRefDeallocate(ref);
+        if (f.addr[0]) out[kept++] = f;
+    }
+    return kept;
+}

@@ -8,7 +8,16 @@ type ConfigCb = extern "C" fn(*mut c_void, *const u8, usize, *const u8, usize);
 type FrameCb = extern "C" fn(*mut c_void, *const u8, usize, u64, i32);
 type AudioCb = extern "C" fn(*mut c_void, *const i16, usize, u32, u32);
 
+#[repr(C)]
+struct FoundC {
+    name: [c_char; 128],
+    addr: [c_char; 64],
+    port: u16,
+    txt: [c_char; 512],
+}
+
 extern "C" {
+    fn ipd_mac_find_services(ty: *const c_char, out: *mut FoundC, max: i32, wait_ms: i32) -> i32;
     fn ipd_mac_watch_power();
     fn ipd_mac_screens_asleep() -> i32;
     fn ipd_mac_wake_screens();
@@ -366,4 +375,25 @@ pub extern "C" fn ipd_rust_my_id(buf: *mut c_char, len: usize) {
         std::ptr::copy_nonoverlapping(id.as_ptr() as *const c_char, buf, n);
         *buf.add(n) = 0;
     }
+}
+
+/// Services of a type on the local network, through the system's Bonjour (mDNSResponder).
+pub fn find_services(service_type: &str, wait: std::time::Duration) -> Vec<super::Found> {
+    let mut buf: Vec<FoundC> = (0..32).map(|_| FoundC { name: [0; 128], addr: [0; 64], port: 0, txt: [0; 512] }).collect();
+    let ty = c(service_type);
+    let n = unsafe { ipd_mac_find_services(ty.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, wait.as_millis() as i32) };
+    let text = |p: &[c_char]| unsafe { CStr::from_ptr(p.as_ptr()) }.to_string_lossy().into_owned();
+    buf.iter()
+        .take(n.max(0) as usize)
+        .map(|f| super::Found {
+            name: text(&f.name),
+            addr: text(&f.addr),
+            port: f.port,
+            txt: text(&f.txt)
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        })
+        .collect()
 }

@@ -186,19 +186,23 @@ pub struct Found {
     pub txt: std::collections::HashMap<String, String>,
 }
 
-/// iPads announcing `_ipad-display._tcp` on the local network (with their TXT records).
-#[cfg(not(target_os = "macos"))]
+/// iPads announcing `_ipad-display._tcp` on the local network (with their TXT records). Each platform
+/// browses its own way; without one the list is empty and the safety net (knock.rs) stays off.
 pub fn find_ipads() -> Vec<Found> {
-    mdns::browse("_ipad-display._tcp", std::time::Duration::from_secs(3)).unwrap_or_else(|e| {
+    const TYPE: &str = "_ipad-display._tcp";
+    let wait = std::time::Duration::from_secs(3);
+    #[cfg(target_os = "macos")]
+    return macos::find_services(TYPE, wait);
+    #[cfg(target_os = "linux")]
+    return mdns::browse(TYPE, wait).unwrap_or_else(|e| {
         eprintln!("Bonjour browse failed: {e:#}");
         Vec::new()
-    })
-}
-
-/// macOS: not wired yet (the menu browses with NSNetServiceBrowser); the safety net stays off.
-#[cfg(target_os = "macos")]
-pub fn find_ipads() -> Vec<Found> {
-    Vec::new()
+    });
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (TYPE, wait); // Windows: to do (mdns-sd should work there too)
+        Vec::new()
+    }
 }
 
 #[cfg(target_os = "linux")]

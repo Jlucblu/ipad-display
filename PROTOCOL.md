@@ -59,8 +59,8 @@ payload) instead of HELLO when the user stays or does not answer; the host stops
 The client announces itself as `_ipad-display._tcp` with a TXT record: `id` (first 8 bytes of its static
 key, hex), `at` / `atn` (id and name of the computer it shows, absent when free) and `auto=1` when it is
 free and its user did not tap Disconnect. A host whose Wi-Fi session with this client ended without
-**0x1A LEAVING** knocks on it by itself (after 10 s, every 10 s, for up to 10 minutes) only while
-`auto=1` is announced.
+**0x1A LEAVING** knocks on it by itself once the client has announced `auto=1` for 8 s (every 15 s at
+most, for up to 10 minutes). The client drops `auto=1` while it connects to a computer its user picked.
 
 A side whose stored list already contains the peer's static key accepts on its own; otherwise it shows the
 code and asks the user. The host commits to n_h before it sees n_c, so a man in the middle cannot grind

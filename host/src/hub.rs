@@ -14,6 +14,12 @@ use std::time::{Duration, Instant};
 /// existing display delivers no frame at all, while the running encoder can re-send its last image.
 const DISPLAY_LINGER: Duration = Duration::from_secs(10);
 
+/// A new virtual display is created no sooner than this after the last one was removed. Removing a
+/// display and creating one at once crashed WindowServer on macOS 26 (2026-12-15 03:15, the iPad
+/// returning right as its kept display expired): an assert creating a menu-bar surface while the
+/// display configuration was still being restored. 2026-12-12 16:48 looks like the same crash.
+const DISPLAY_COOLDOWN: Duration = Duration::from_secs(3);
+
 /// Display + capture + encoder. Field order is drop order: capture stops before the display goes.
 pub struct Pipeline {
     pub stream: Box<dyn Stream>,
@@ -43,6 +49,8 @@ pub struct Hub {
     /// told to leave alone (Charge only, or the iPad left for another computer) — the user has picked
     /// this computer again, and the cable beats Wi-Fi
     pub cable_recheck: AtomicBool,
+    /// when the last virtual display was removed
+    removed_at: Mutex<Option<Instant>>,
 }
 
 /// Held for the lifetime of a session; dropping it frees the display for the next one.
@@ -60,7 +68,7 @@ impl Drop for Holding<'_> {
 
 impl Hub {
     pub fn new() -> Self {
-        Hub { display: Mutex::new(()), active: Mutex::new(None), spare: Mutex::new(None), cable_recheck: AtomicBool::new(false) }
+        Hub { display: Mutex::new(()), active: Mutex::new(None), spare: Mutex::new(None), cable_recheck: AtomicBool::new(false), removed_at: Mutex::new(None) }
     }
 
     /// The kept pipeline if its parameters match, otherwise a new one (reusing the display if any).
@@ -68,6 +76,7 @@ impl Hub {
         let mut spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).take();
         if spare.as_ref().is_some_and(|(p, _)| !p.stream.alive()) {
             spare = None; // its display is gone too (e.g. the screen was locked): start over
+            *self.removed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             eprintln!("the kept capture pipeline is dead: creating a new display");
         }
         let display = match spare {
@@ -82,6 +91,11 @@ impl Hub {
                 display
             }
             None => {
+                let since = self.removed_at.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed());
+                if let Some(wait) = since.and_then(|s| DISPLAY_COOLDOWN.checked_sub(s)) {
+                    eprintln!("waiting {} ms for the display configuration to settle", wait.as_millis());
+                    std::thread::sleep(wait);
+                }
                 let t = Instant::now();
                 let d = make()?;
                 eprintln!("virtual display: {} ({} ms)", d.describe(), t.elapsed().as_millis());
@@ -115,6 +129,7 @@ impl Hub {
         }
         if (due && !lid) || !p.stream.alive() {
             *spare = None; // stops capture, removes the display; windows move back to the other screens
+            *self.removed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
             eprintln!("virtual display removed");
         }
     }

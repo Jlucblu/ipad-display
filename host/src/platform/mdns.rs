@@ -64,6 +64,7 @@ fn daemon() -> Result<&'static mdns_sd::ServiceDaemon> {
 }
 
 /// Services of a type announced on the local network, gathered for `wait`.
+#[allow(dead_code)] // used on Linux; Windows does not browse yet
 pub fn browse(service_type: &str, wait: std::time::Duration) -> Result<Vec<super::Found>> {
     use std::time::Instant;
     let ty = format!("{service_type}.local.");
