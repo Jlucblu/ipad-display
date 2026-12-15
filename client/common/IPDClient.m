@@ -152,7 +152,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
 }
 
 - (void)send:(uint8_t)type payload:(const uint8_t *)p length:(size_t)n {
-    uint8_t buf[128];
+    uint8_t buf[512]; // the largest message is a log line (400 bytes)
     if (n + 5 + 16 > sizeof buf) return;
     buf[4] = type;
     if (n) memcpy(buf + 5, p, n);
@@ -194,7 +194,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
 
 - (void)sendLogLine:(NSString *)line {
     NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
-    [self send:C2H_LOG payload:d.bytes length:MIN(d.length, (NSUInteger)100)];
+    [self send:C2H_LOG payload:d.bytes length:MIN(d.length, (NSUInteger)400)];
 }
 
 - (void)flushPendingLog {
