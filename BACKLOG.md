@@ -17,6 +17,8 @@
 - **The cable no longer pulls the iPad back:** when the user moves the iPad to another computer (picked in its
   menu or a knock accepted), it sends LEAVING to the old host; a host on the cable then leaves it alone until
   the cable is plugged in again (as after “Charge only”). The cable question comes only on a new connection.
+  Picking this computer again on the iPad (or a knock from it) makes the host try the cable again, so the
+  session moves from Wi-Fi back to the cable (before, it stayed on Wi-Fi with the cable plugged in).
 - **Switching on a knock:** a computer that connects to the iPad over Wi-Fi while it shows another one
   gets a question on the iPad (“… wants to show its screen here” — Switch / Stay, 30 s, then stays).
   Staying answers BUSY and the knocking host stops (it used to retry every second). An

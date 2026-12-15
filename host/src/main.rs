@@ -229,6 +229,10 @@ fn usb_watch(args: &Args, hub: &hub::Hub, run_session: &dyn Fn(Box<dyn Conn>, hu
                     .filter(|d| args.udid.as_deref().map_or(true, |u| d.serial.eq_ignore_ascii_case(u)))
                     .collect();
                 declined.retain(|id| usb.iter().any(|d| d.id == *id));
+                if hub.cable_recheck.swap(false, std::sync::atomic::Ordering::SeqCst) && !declined.is_empty() {
+                    eprintln!("an iPad picked this computer over Wi-Fi: trying the cable again");
+                    declined.clear();
+                }
                 if let Some(d) = usb.iter().find(|d| !declined.contains(&d.id)) {
                     match usbmux::connect_id(d.id, args.port) {
                         Ok(c) => {

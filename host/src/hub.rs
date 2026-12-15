@@ -39,6 +39,10 @@ pub struct Hub {
     active: Mutex<Option<Active>>,
     /// the pipeline of the last session, kept for a short while
     spare: Mutex<Option<(Pipeline, Instant)>>,
+    /// set when an iPad starts a session over the network: the cable watcher forgets the cables it was
+    /// told to leave alone (Charge only, or the iPad left for another computer) — the user has picked
+    /// this computer again, and the cable beats Wi-Fi
+    pub cable_recheck: AtomicBool,
 }
 
 /// Held for the lifetime of a session; dropping it frees the display for the next one.
@@ -56,7 +60,7 @@ impl Drop for Holding<'_> {
 
 impl Hub {
     pub fn new() -> Self {
-        Hub { display: Mutex::new(()), active: Mutex::new(None), spare: Mutex::new(None) }
+        Hub { display: Mutex::new(()), active: Mutex::new(None), spare: Mutex::new(None), cable_recheck: AtomicBool::new(false) }
     }
 
     /// The kept pipeline if its parameters match, otherwise a new one (reusing the display if any).
@@ -142,6 +146,9 @@ impl Hub {
         }
         let guard = self.display.lock().unwrap_or_else(|e| e.into_inner());
         *self.active.lock().unwrap_or_else(|e| e.into_inner()) = Some(Active { link, peer, cancel });
+        if link == Link::Net {
+            self.cable_recheck.store(true, Ordering::SeqCst);
+        }
         Ok(Holding { hub: self, _display: guard })
     }
 }
