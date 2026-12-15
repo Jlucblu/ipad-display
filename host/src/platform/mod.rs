@@ -120,6 +120,12 @@ pub enum Status<'a> {
     Waiting,
     Connected(&'a str, &'a str),
     Error(&'a str),
+    /// knocking on this iPad (from the menu)
+    Knocking(&'a str),
+    /// the iPad stayed with its current computer
+    Declined(&'a str),
+    /// the iPad could not be reached
+    Unreachable(&'a str),
 }
 
 static GUI: AtomicBool = AtomicBool::new(false);

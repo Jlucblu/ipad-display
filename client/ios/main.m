@@ -3,6 +3,7 @@
 #import "IPDTouchMouse.h"
 #import "IPDHostPicker.h"
 #import "IPDKeyboard.h"
+#import "IPDSecure.h"
 
 static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the last Wi-Fi computer
 
@@ -106,6 +107,25 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     [_advert stop];
     _advert = [[NSNetService alloc] initWithDomain:@"local." type:@"_ipad-display._tcp." name:UIDevice.currentDevice.name port:IPD_DEFAULT_PORT];
     [_advert publish];
+    [self updateAdvert];
+}
+
+// TXT record for computers that list iPads: id = this iPad's key prefix (paired or not), at / atn = the
+// computer shown now (its id and name), absent when free.
+- (void)updateAdvert {
+    if (!_advert) return;
+    uint8_t sk[32], pk[32];
+    [IPDSecure.shared copySecretKey:sk publicKey:pk];
+    ipd_wipe(sk, 32);
+    NSMutableString *myId = [NSMutableString string];
+    for (int i = 0; i < 8; i++) [myId appendFormat:@"%02x", pk[i]];
+    NSMutableDictionary *t = [NSMutableDictionary dictionaryWithObject:[myId dataUsingEncoding:NSUTF8StringEncoding] forKey:@"id"];
+    NSString *at = _client.sessionHostId;
+    if (at) {
+        t[@"at"] = [at dataUsingEncoding:NSUTF8StringEncoding];
+        t[@"atn"] = [(_picker.connectedName ?: @"") dataUsingEncoding:NSUTF8StringEncoding];
+    }
+    [_advert setTXTRecordData:[NSNetService dataFromTXTRecordDictionary:t]];
 }
 
 - (void)didEnterBackground {
@@ -169,6 +189,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     [NSUserDefaults.standardUserDefaults setObject:host forKey:kLastHostKey];
     _picker.connectedName = host;
     _userDisconnected = NO;
+    [self updateAdvert];
 }
 
 #pragma mark - sleeping with the computer
@@ -344,6 +365,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     }
     _picker.connected = NO;
     _picker.connectedName = nil;
+    [self updateAdvert];
     if (!ours) _picker.message = status;
     [self showPicker];
     [self tryAutoReturn]; // the session ended: head back to the last computer (after a grace period)

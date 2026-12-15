@@ -18,6 +18,19 @@ impl std::fmt::Display for Declined {
 }
 
 impl std::error::Error for Declined {}
+
+/// The iPad left this session for another computer (picked by its user): over the cable, leave it alone
+/// until it is plugged in again.
+#[derive(Debug)]
+pub struct Left;
+
+impl std::fmt::Display for Left {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the iPad switched to another computer")
+    }
+}
+
+impl std::error::Error for Left {}
 use anyhow::{bail, Result};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -320,10 +333,11 @@ pub fn run(
     let udp: Mutex<Option<UdpTx>> = Mutex::new(None);
     let media = Media { udp: &udp, key: udp_key, peer: peer_addr };
     let alive = AtomicBool::new(true);
+    let left = AtomicBool::new(false);
     let stats = Mutex::new(Stats { link: if link == Link::Usb { "USB" } else { "Wi-Fi" }, ..Default::default() });
     let res = std::thread::scope(|sc| {
         let rd = sc.spawn(|| {
-            let r = reader_loop(&mut link_rx, stream, &stats, &audio, &writer, &media);
+            let r = reader_loop(&mut link_rx, stream, &stats, &audio, &writer, &media, &left);
             alive.store(false, Ordering::SeqCst);
             r
         });
@@ -341,6 +355,9 @@ pub fn run(
     });
     *audio.capture.lock().unwrap() = None; // stop audio first: it unmutes the computer
     hub.return_pipeline(pipe); // kept briefly so a reconnect is quick
+    if left.load(Ordering::SeqCst) {
+        return Err(Left.into());
+    }
     res
 }
 
@@ -554,6 +571,7 @@ fn reader_loop(
     audio: &Audio,
     w: &Mutex<Tx>,
     media: &Media,
+    left: &AtomicBool,
 ) -> Result<()> {
     loop {
         let (ty, p) = r.recv()?;
@@ -630,6 +648,10 @@ fn reader_loop(
                 if let Some(u) = media.udp.lock().unwrap().as_mut() {
                     u.resend(frame, &idx)?;
                 }
+            }
+            c2h::LEAVING => {
+                eprintln!("iPad: switching to another computer");
+                left.store(true, Ordering::SeqCst);
             }
             c2h::WAKE => {
                 eprintln!("{} iPad touched: waking the screens", wall_clock());

@@ -9,6 +9,14 @@
   Mac from its own keyboard lights the iPad up. The lock-screen password can be typed from the iPad.
   Tested over USB and Wi-Fi. Fixed after the first test: a fallback timer from an earlier dark spell lit
   the iPad up during the next one (frozen picture over Wi-Fi). Other platforms: no-op stubs for now.
+- **"Show on iPad" in the Mac menu:** iPads found over Bonjour (`_ipad-display._tcp`) with their state from
+  the iPad's TXT record — connected to this Mac / connected to “…” / free, and “new” when not paired. A click
+  knocks on that iPad (the iPad asks if it shows another computer); the menu shows “Knocking on…”, “… stayed
+  with another computer” or “… did not answer”. The iPad now announces its key id and the computer it is
+  connected to (`id`, `at`, `atn`) and updates them on every connect and disconnect.
+- **The cable no longer pulls the iPad back:** when the user moves the iPad to another computer (picked in its
+  menu or a knock accepted), it sends LEAVING to the old host; a host on the cable then leaves it alone until
+  the cable is plugged in again (as after “Charge only”). The cable question comes only on a new connection.
 - **Switching on a knock:** a computer that connects to the iPad over Wi-Fi while it shows another one
   gets a question on the iPad (“… wants to show its screen here” — Switch / Stay, 30 s, then stays).
   Staying answers BUSY and the knocking host stops (it used to retry every second). An

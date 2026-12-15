@@ -1,5 +1,6 @@
 mod conn;
 mod hub;
+mod knock;
 mod platform;
 mod protocol;
 mod secure;
@@ -141,11 +142,13 @@ fn run(args: Args) -> Result<()> {
     let params = platform::StreamParams { width: ew & !1, height: eh & !1, fps: args.fps, bitrate_kbps: args.bitrate };
 
     let audio_mode = std::sync::atomic::AtomicU8::new(args.audio as u8);
-    let sec = secure::Security::load(args.name.clone(), args.pair)?;
+    // lives as long as the process; the menu asks it whether a device is paired
+    let sec: &'static secure::Security = Box::leak(Box::new(secure::Security::load(args.name.clone(), args.pair)?));
+    knock::set_security(sec);
     let hub = hub::Hub::new();
     let run_session = |c: Box<dyn Conn>, link: hub::Link| {
         let secure = link == hub::Link::Net;
-        session::run(c, &make_display, &params, &audio_mode, &sec, secure, link, &hub, args.wifi_bitrate)
+        session::run(c, &make_display, &params, &audio_mode, sec, secure, link, &hub, args.wifi_bitrate)
     };
 
     if let Some(addr) = args.target.strip_prefix("tcp:") {
@@ -180,9 +183,12 @@ fn run(args: Args) -> Result<()> {
         if args.target == "auto" {
             let listener = std::net::TcpListener::bind(("0.0.0.0", args.listen))
                 .with_context(|| format!("cannot listen on port {}", args.listen))?;
-            advertise(&sec, args.listen);
+            advertise(sec, args.listen);
             eprintln!("listening for iPads over Wi-Fi on port {} as '{}'", args.listen, sec.name);
             let run_session = &run_session;
+            let knocks = knock::channel();
+            let hub_ref = &hub;
+            sc.spawn(move || knock::serve(knocks, hub_ref, run_session));
             sc.spawn(move || {
                 for c in listener.incoming().flatten() {
                     let peer = c.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
@@ -233,6 +239,10 @@ fn usb_watch(args: &Args, hub: &hub::Hub, run_session: &dyn Fn(Box<dyn Conn>, hu
                                     eprintln!("the iPad chose charge only — leaving it alone until the cable is plugged in again");
                                     declined.insert(d.id);
                                 }
+                                Err(e) if e.downcast_ref::<session::Left>().is_some() => {
+                                    eprintln!("the iPad switched to another computer — leaving it alone until the cable is plugged in again");
+                                    declined.insert(d.id);
+                                }
                                 Err(e) => eprintln!("USB session ended: {e:#}"),
                                 Ok(()) => {}
                             }
@@ -252,7 +262,7 @@ fn usb_watch(args: &Args, hub: &hub::Hub, run_session: &dyn Fn(Box<dyn Conn>, hu
 
 /// Announces this computer on the local network (_ipd-host._tcp) so iPads can list it.
 fn advertise(sec: &secure::Security, port: u16) {
-    let id: String = sec.public_key()[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let id = sec.id();
     if let Err(e) = platform::advertise(&sec.name, "_ipd-host._tcp", port, &[("id", &id), ("v", "2")]) {
         eprintln!("Bonjour unavailable: {e:#}");
     }

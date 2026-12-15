@@ -115,6 +115,11 @@ impl Hub {
         }
     }
 
+    /// Whether a session is running.
+    pub fn busy(&self) -> bool {
+        self.active.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     /// Claims the display. A USB session ends a running Wi-Fi one, and a device reconnecting
     /// replaces its own previous session (it may have dropped it before we noticed); both wait
     /// for the old session to clean up. Anything else is refused.

@@ -4,6 +4,7 @@
 #import <IOKit/IOKitLib.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #include <stdatomic.h>
+#include <arpa/inet.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <ServiceManagement/ServiceManagement.h>
 
@@ -15,6 +16,11 @@ static BOOL ipd_ru(void) {
 static NSString *T(NSString *en, NSString *ru) { return ipd_ru() ? ru : en; }
 
 static NSString *gLogPath;
+
+// Rust side (macos.rs): knock on an iPad, pairing state, this computer's Bonjour id.
+extern void ipd_rust_knock(const char *addr, uint16_t port, const char *name);
+extern int ipd_rust_is_paired(const char *id);
+extern void ipd_rust_my_id(char *buf, size_t len);
 
 /// Sends stdout and stderr to the log file (the host's messages go to stderr); keeps one old file.
 int ipd_mac_redirect_log(const char *path) {
@@ -47,11 +53,15 @@ void ipd_mac_request_permissions(void) {
     }
 }
 
-@interface IPDMenu : NSObject <NSMenuDelegate>
+@interface IPDMenu : NSObject <NSMenuDelegate, NSNetServiceBrowserDelegate, NSNetServiceDelegate>
 @property(strong) NSStatusItem *item;
 @property(strong) NSMenuItem *status;
 @property(strong) NSMenuItem *login;
 @property(strong) NSMenuItem *permissions;
+@property(strong) NSMenuItem *showOn;
+@property(strong) NSNetServiceBrowser *browser;
+@property(strong) NSMutableArray<NSNetService *> *ipads; // iPads announcing _ipad-display._tcp
+@property(strong) NSMutableDictionary<NSString *, NSData *> *txt; // latest TXT record per iPad name
 @property BOOL connected;
 @end
 
@@ -74,6 +84,10 @@ static IPDMenu *gMenu;
     self.permissions = [m addItemWithTitle:T(@"Grant Permissions…", @"Выдать разрешения…") action:@selector(openPermissions) keyEquivalent:@""];
     self.permissions.target = self;
     [m addItem:NSMenuItem.separatorItem];
+    self.showOn = [m addItemWithTitle:T(@"Show on iPad", @"Показать на iPad") action:nil keyEquivalent:@""];
+    self.showOn.submenu = [NSMenu new];
+    self.showOn.submenu.autoenablesItems = NO;
+    [m addItem:NSMenuItem.separatorItem];
     NSMenuItem *log = [m addItemWithTitle:T(@"Open Log", @"Открыть журнал") action:@selector(openLog) keyEquivalent:@""];
     log.target = self;
     self.login = [m addItemWithTitle:T(@"Open at Login", @"Открывать при входе") action:@selector(toggleLogin) keyEquivalent:@""];
@@ -83,6 +97,93 @@ static IPDMenu *gMenu;
     quit.target = NSApp;
     self.item.menu = m;
     [self setConnected:NO device:nil link:nil];
+
+    self.ipads = [NSMutableArray array];
+    self.txt = [NSMutableDictionary dictionary];
+    self.browser = [NSNetServiceBrowser new];
+    self.browser.delegate = self;
+    [self.browser searchForServicesOfType:@"_ipad-display._tcp." inDomain:@"local."];
+}
+
+// ---------- iPads on the network ----------
+
+- (void)netServiceBrowser:(NSNetServiceBrowser *)b didFindService:(NSNetService *)s moreComing:(BOOL)more {
+    for (NSNetService *o in self.ipads) if ([o.name isEqualToString:s.name]) return;
+    [self.ipads addObject:s];
+    s.delegate = self;
+    [s resolveWithTimeout:5];   // the address, port and TXT record
+    [s startMonitoring];        // the TXT record changes as the iPad connects and disconnects
+}
+
+- (void)netServiceBrowser:(NSNetServiceBrowser *)b didRemoveService:(NSNetService *)s moreComing:(BOOL)more {
+    for (NSNetService *o in [self.ipads copy]) {
+        if ([o.name isEqualToString:s.name]) { [o stopMonitoring]; [o stop]; [self.ipads removeObject:o]; [self.txt removeObjectForKey:o.name]; }
+    }
+}
+
+// The TXT record changes with every connect and disconnect; NSNetService.TXTRecordData keeps the one from
+// the resolve, so the latest is kept here.
+- (void)netService:(NSNetService *)s didUpdateTXTRecordData:(NSData *)data {
+    if (data) self.txt[s.name] = data;
+}
+- (void)netServiceDidResolveAddress:(NSNetService *)s {
+    if (s.TXTRecordData && !self.txt[s.name]) self.txt[s.name] = s.TXTRecordData;
+}
+
+static NSString *txtValue(NSNetService *s, NSString *key) {
+    NSData *txt = gMenu.txt[s.name] ?: s.TXTRecordData;
+    NSData *v = txt ? [NSNetService dictionaryFromTXTRecordData:txt][key] : nil;
+    return v ? [[NSString alloc] initWithData:v encoding:NSUTF8StringEncoding] : nil;
+}
+
+// First IPv4 address of a resolved service, as text.
+static NSString *ipv4(NSNetService *s) {
+    for (NSData *d in s.addresses) {
+        const struct sockaddr *sa = d.bytes;
+        if (d.length >= sizeof(struct sockaddr_in) && sa->sa_family == AF_INET) {
+            char buf[INET_ADDRSTRLEN];
+            if (inet_ntop(AF_INET, &((const struct sockaddr_in *)sa)->sin_addr, buf, sizeof buf)) return @(buf);
+        }
+    }
+    return nil;
+}
+
+- (void)fillShowOn {
+    NSMenu *sub = self.showOn.submenu;
+    [sub removeAllItems];
+    char me[64] = {0};
+    ipd_rust_my_id(me, sizeof me);
+    NSString *myId = @(me);
+    NSArray *sorted = [self.ipads sortedArrayUsingComparator:^NSComparisonResult(NSNetService *x, NSNetService *y) { return [x.name compare:y.name]; }];
+    for (NSNetService *s in sorted) {
+        NSString *idHex = txtValue(s, @"id"), *at = txtValue(s, @"at"), *atName = txtValue(s, @"atn");
+        BOOL here = at.length && myId.length && [at isEqualToString:myId];
+        NSString *state;
+        if (here) state = T(@"connected to this Mac", @"подключён к этому Mac");
+        else if (at.length) state = [NSString stringWithFormat:T(@"connected to “%@”", @"подключён к «%@»"), atName.length ? atName : @"?"];
+        else if (idHex) state = T(@"free", @"свободен");
+        else state = nil; // an older app that does not tell
+        NSMutableArray *parts = [NSMutableArray array];
+        if (state) [parts addObject:state];
+        if (idHex && !ipd_rust_is_paired(idHex.UTF8String)) [parts addObject:T(@"new", @"новый")];
+        NSString *title = parts.count ? [NSString stringWithFormat:@"%@ — %@", s.name, [parts componentsJoinedByString:@" · "]] : s.name;
+        NSMenuItem *it = [sub addItemWithTitle:title action:@selector(knock:) keyEquivalent:@""];
+        it.target = self;
+        it.representedObject = s;
+        it.enabled = !here && ipv4(s) != nil && s.port > 0;
+        it.state = here ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    if (sorted.count == 0) {
+        NSMenuItem *none = [sub addItemWithTitle:T(@"No iPads on the network", @"Нет iPad в сети") action:nil keyEquivalent:@""];
+        none.enabled = NO;
+    }
+}
+
+- (void)knock:(NSMenuItem *)it {
+    NSNetService *s = it.representedObject;
+    NSString *addr = ipv4(s);
+    if (!addr) return;
+    ipd_rust_knock(addr.UTF8String, (uint16_t)s.port, s.name.UTF8String);
 }
 
 - (void)setConnected:(BOOL)on device:(NSString *)device link:(NSString *)link {
@@ -90,6 +191,12 @@ static IPDMenu *gMenu;
     self.status.title = on ? [NSString stringWithFormat:T(@"Connected: %@ · %@", @"Подключён: %@ · %@"), device, link]
                            : T(@"Waiting for iPad", @"Ожидание iPad");
     self.item.button.appearsDisabled = !on;
+}
+
+- (void)setNote:(NSString *)msg {
+    self.connected = NO;
+    self.status.title = msg;
+    self.item.button.appearsDisabled = YES;
 }
 
 - (void)setError:(NSString *)msg {
@@ -103,6 +210,9 @@ static IPDMenu *gMenu;
 }
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
+    if (menu != self.item.menu) return;
+    [self fillShowOn];
+    for (NSNetService *s in self.ipads) if (!s.addresses.count) [s resolveWithTimeout:5]; // a late or failed resolve
     self.permissions.hidden = [self allGranted];
     if (@available(macOS 13.0, *)) {
         self.login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? NSControlStateValueOn : NSControlStateValueOff;
@@ -145,12 +255,16 @@ void ipd_mac_run_app(void) {
     exit(0);
 }
 
-/// state 0: waiting, 1: connected (device, link), 2: error (message in device). Any thread.
+/// state 0: waiting, 1: connected (device, link), 2: error (message in device), 3: knocking on device,
+/// 4: device stayed with another computer, 5: device unreachable. Any thread.
 void ipd_mac_set_status(int state, const char *device, const char *link) {
     NSString *d = device && *device ? [NSString stringWithUTF8String:device] : @"iPad";
     NSString *l = link ? [NSString stringWithUTF8String:link] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
         if (state == 2) [gMenu setError:d];
+        else if (state == 3) [gMenu setNote:[NSString stringWithFormat:T(@"Knocking on %@…", @"Стучусь в %@…"), d]];
+        else if (state == 4) [gMenu setNote:[NSString stringWithFormat:T(@"%@ stayed with another computer", @"%@ остался на другом компьютере"), d]];
+        else if (state == 5) [gMenu setNote:[NSString stringWithFormat:T(@"%@ did not answer", @"%@ не отвечает"), d]];
         else [gMenu setConnected:state == 1 device:d link:l];
     });
 }

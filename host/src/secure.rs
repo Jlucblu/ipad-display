@@ -262,6 +262,18 @@ impl Security {
         self.pk
     }
 
+    /// The id announced over Bonjour: the first 8 bytes of the key, hex.
+    pub fn id(&self) -> String {
+        hex(&self.pk[..8])
+    }
+
+    /// Whether a trusted device's key starts with these hex digits (the id it announces).
+    #[allow(dead_code)]
+    pub fn is_trusted_prefix(&self, prefix: &str) -> bool {
+        let p = prefix.to_ascii_lowercase();
+        p.len() >= 8 && self.trusted.lock().unwrap().iter().any(|(k, _)| hex(k).starts_with(&p))
+    }
+
     fn trusted_name(&self, pk: &[u8; 32]) -> Option<String> {
         self.trusted.lock().unwrap().iter().find(|(k, _)| k == pk).map(|(_, n)| n.clone())
     }

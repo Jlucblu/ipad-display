@@ -15,7 +15,7 @@
 #define IPD_PROTOCOL_VERSION 2
 enum {
     C2H_HELLO = 0x01, C2H_FRAME_SHOWN = 0x02, C2H_PONG = 0x03, C2H_KEYFRAME_REQ = 0x04, C2H_POINTER = 0x05, C2H_SCROLL = 0x06, C2H_AUDIO_MODE = 0x07, C2H_KEY_TEXT = 0x08, C2H_KEY = 0x09,
-    C2H_SEC_HELLO = 0x10, C2H_SEC_NONCE = 0x11, C2H_SEC_CONFIRM = 0x12, C2H_IDENTITY = 0x13, C2H_BUSY = 0x14, C2H_UDP = 0x15, C2H_UDP_OFF = 0x16, C2H_NACK = 0x17, C2H_LOG = 0x18, C2H_WAKE = 0x19,
+    C2H_SEC_HELLO = 0x10, C2H_SEC_NONCE = 0x11, C2H_SEC_CONFIRM = 0x12, C2H_IDENTITY = 0x13, C2H_BUSY = 0x14, C2H_UDP = 0x15, C2H_UDP_OFF = 0x16, C2H_NACK = 0x17, C2H_LOG = 0x18, C2H_WAKE = 0x19, C2H_LEAVING = 0x1A,
     H2C_CONFIG = 0x81, H2C_FRAME = 0x82, H2C_PING = 0x83, H2C_STATS = 0x84, H2C_AUDIO_CONFIG = 0x85, H2C_AUDIO = 0x86, H2C_AUDIO_STATE = 0x87,
     H2C_SEC_HELLO = 0x90, H2C_SEC_NONCE = 0x91, H2C_SEC_CONFIRM = 0x92, H2C_IDENTITY = 0x93, H2C_BUSY = 0x88, H2C_UDP_READY = 0x89, H2C_SLEEP = 0x8A,
 };
@@ -108,6 +108,18 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     BOOL c = _fd >= 0 && _ready;
     pthread_mutex_unlock(&_lock);
     return c;
+}
+
+- (NSString *)sessionHostId {
+    pthread_mutex_lock(&_lock);
+    NSString *s = nil;
+    if (_fd >= 0 && _ready && _hasSessionHost) {
+        NSMutableString *h = [NSMutableString string];
+        for (int i = 0; i < 8; i++) [h appendFormat:@"%02x", _sessionHost[i]];
+        s = h;
+    }
+    pthread_mutex_unlock(&_lock);
+    return s;
 }
 
 - (void)send:(uint8_t)type payload:(const uint8_t *)p length:(size_t)n {
@@ -462,6 +474,13 @@ static BOOL isLoopbackPeer(int fd) {
             [self log:[NSString stringWithFormat:@"switching to %@ (knock accepted)", hostName]];
         }
     }
+
+    // leaving another computer for this one: tell it, so a cable host does not come straight back
+    // (it waits until the cable is plugged in again, as after "Charge only")
+    pthread_mutex_lock(&_lock);
+    BOOL leaving = _fd >= 0 && _ready && !(_hasSessionHost && memcmp(_sessionHost, hostKey, 32) == 0);
+    pthread_mutex_unlock(&_lock);
+    if (leaving) [self send:C2H_LEAVING payload:NULL length:0];
 
     // take over: end the current session (if any) and wait until it has cleaned up
     pthread_mutex_lock(&_lock);

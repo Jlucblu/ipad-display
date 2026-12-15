@@ -25,6 +25,7 @@ pub mod c2h {
     pub const NACK: u8 = 0x17;
     pub const LOG: u8 = 0x18;
     pub const WAKE: u8 = 0x19;
+    pub const LEAVING: u8 = 0x1A;
 }
 
 pub mod h2c {
