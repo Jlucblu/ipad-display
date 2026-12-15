@@ -648,6 +648,22 @@ impl LinuxStream {
     }
 }
 
+impl LinuxStream {
+    /// Types a character no keyboard layout has (emoji, €, é…) the way GTK and IBus take any character:
+    /// Ctrl+Shift+U, its code in hex, Space. Hex letters need a Latin layout (the caller made sure).
+    fn unicode_entry(&self, ch: char) {
+        for (k, down) in [(KEY_LEFTCTRL, true), (KEY_LEFTSHIFT, true), (KEY_U, true), (KEY_U, false), (KEY_LEFTSHIFT, false), (KEY_LEFTCTRL, false)] {
+            self.input.key(k, down);
+        }
+        for d in format!("{:x}", ch as u32).chars() {
+            self.input.call("NotifyKeyboardKeysym", &(d as u32, true));
+            self.input.call("NotifyKeyboardKeysym", &(d as u32, false));
+        }
+        self.input.key(KEY_SPACE, true);
+        self.input.key(KEY_SPACE, false);
+    }
+}
+
 impl Stream for LinuxStream {
     fn alive(&self) -> bool {
         !self.dead.load(Ordering::SeqCst)
@@ -684,10 +700,23 @@ impl Stream for LinuxStream {
         self.input.call("NotifyPointerAxis", &(-dx * lw, -dy * lh, AXIS_FINGER));
     }
     fn key_text(&self, text: &str) {
+        // the layout is checked once per piece of text and again whenever the kind of letter changes
+        let mut layout: Option<Script> = None;
         for ch in text.chars() {
-            if let Some(ks) = keysym(ch) {
-                self.input.call("NotifyKeyboardKeysym", &(ks, true));
-                self.input.call("NotifyKeyboardKeysym", &(ks, false));
+            let need = script_of(ch).or(if layout_types(ch) { None } else { Some(Script::Latin) });
+            if let Some(s) = need {
+                if layout != Some(s) {
+                    ensure_layout(&self.input, s);
+                    layout = Some(s);
+                }
+            }
+            if layout_types(ch) {
+                if let Some(ks) = keysym(ch) {
+                    self.input.call("NotifyKeyboardKeysym", &(ks, true));
+                    self.input.call("NotifyKeyboardKeysym", &(ks, false));
+                }
+            } else {
+                self.unicode_entry(ch);
             }
         }
     }
@@ -864,6 +893,8 @@ const KEY_LEFTCTRL: u32 = 29;
 const KEY_LEFTSHIFT: u32 = 42;
 const KEY_LEFTALT: u32 = 56;
 const KEY_LEFTMETA: u32 = 125;
+const KEY_SPACE: u32 = 57;
+const KEY_U: u32 = 22;
 
 struct Input {
     conn: Connection,
@@ -907,7 +938,9 @@ impl Input {
     }
 }
 
-/// A character → X keysym (Unicode keysyms for everything beyond Latin-1).
+/// A character → X keysym: Latin-1 as is, Cyrillic as the legacy keysyms keyboard layouts use (Mutter
+/// types a keysym only if the current layout has it, and the ru layout lists Cyrillic_a, not U+0430),
+/// Unicode keysyms for the rest.
 fn keysym(ch: char) -> Option<u32> {
     let c = ch as u32;
     Some(match ch {
@@ -917,8 +950,87 @@ fn keysym(ch: char) -> Option<u32> {
         '\u{7f}' => 0xffff, // Delete
         _ if c < 0x20 => return None,
         _ if (0x20..0x7f).contains(&c) || (0xa0..=0xff).contains(&c) => c,
-        _ => 0x0100_0000 | c,
+        _ => cyrillic_keysym(ch).unwrap_or(0x0100_0000 | c),
     })
+}
+
+/// X keysyms 0x6c0..0x6ff follow KOI8-R order: lowercase at 0x6c0, uppercase at 0x6e0.
+fn cyrillic_keysym(ch: char) -> Option<u32> {
+    const KOI8: &str = "юабцдефгхийклмнопярстужвьызшэщчъ";
+    match ch {
+        'ё' => return Some(0x6a3),
+        'Ё' => return Some(0x6b3),
+        _ => {}
+    }
+    let lower = ch.to_lowercase().next()?;
+    let i = KOI8.chars().position(|k| k == lower)? as u32;
+    Some(if lower == ch { 0x6c0 + i } else { 0x6e0 + i })
+}
+
+/// Whether keyboard layouts type this character directly (ASCII, Cyrillic, control keys); anything
+/// else goes through Unicode entry.
+fn layout_types(ch: char) -> bool {
+    (ch as u32) < 0x7f || ('\u{400}'..='\u{4ff}').contains(&ch)
+}
+
+/// Which kind of layout types a letter; digits, punctuation and spaces are in every layout.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Script {
+    Latin,
+    Cyrillic,
+}
+
+fn script_of(ch: char) -> Option<Script> {
+    if ch.is_ascii_alphabetic() {
+        Some(Script::Latin)
+    } else if ('\u{400}'..='\u{4ff}').contains(&ch) {
+        Some(Script::Cyrillic)
+    } else {
+        None
+    }
+}
+
+fn layout_script(layout: &str) -> Script {
+    let base = layout.split('+').next().unwrap_or(layout);
+    if ["ru", "ua", "by", "bg", "kz", "mk", "rs", "kg", "tj", "mn"].contains(&base) {
+        Script::Cyrillic
+    } else {
+        Script::Latin
+    }
+}
+
+/// GNOME's input sources, most recently used first: [0] is the active one.
+fn input_sources_mru() -> Vec<String> {
+    let out = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.input-sources", "mru-sources"]).output();
+    let Ok(out) = out else { return Vec::new() };
+    // [('xkb', 'ru'), ('xkb', 'us')]: every second quoted string is a layout
+    String::from_utf8_lossy(&out.stdout).split('\'').skip(1).step_by(2).collect::<Vec<_>>().chunks(2)
+        .filter(|p| p.len() == 2 && p[0] == "xkb")
+        .map(|p| p[1].to_string())
+        .collect()
+}
+
+/// Makes the computer's active layout one that types this kind of letter, switching the way the user
+/// would (Super+Space, held for as many steps as the layout is down the most-recently-used list).
+fn ensure_layout(input: &Input, want: Script) {
+    let mru = input_sources_mru();
+    if mru.first().is_none_or(|l| layout_script(l) == want) {
+        return;
+    }
+    let Some(steps) = mru.iter().position(|l| layout_script(l) == want) else { return }; // no such layout
+    input.key(KEY_LEFTMETA, true);
+    for _ in 0..steps {
+        input.key(KEY_SPACE, true);
+        input.key(KEY_SPACE, false);
+    }
+    input.key(KEY_LEFTMETA, false);
+    // the shell switches asynchronously; keysyms sent before it has would still miss
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(25));
+        if input_sources_mru().first().is_some_and(|l| layout_script(l) == want) {
+            break;
+        }
+    }
 }
 
 /// USB HID usage (page 7) → Linux evdev key code.
@@ -980,6 +1092,16 @@ fn set_sink_muted(m: bool) {
     }
 }
 
+/// The computer is muted by us: a host stopped by a signal (no destructors run) unmutes it on the way out.
+static UNMUTE_ON_EXIT: AtomicBool = AtomicBool::new(false);
+
+/// Last things before the process exits on a signal.
+pub fn before_exit() {
+    if UNMUTE_ON_EXIT.swap(false, Ordering::SeqCst) {
+        set_sink_muted(false);
+    }
+}
+
 const AUDIO_RATE: u32 = 48000;
 const AUDIO_CHANNELS: u8 = 2;
 
@@ -1026,6 +1148,7 @@ impl AudioCapture for LinuxAudio {
         }
         // unmuting restores whatever the user had before
         set_sink_muted(muted || self.was_muted.unwrap_or(false));
+        UNMUTE_ON_EXIT.store(muted && !self.was_muted.unwrap_or(false), Ordering::SeqCst);
     }
 }
 
@@ -1039,3 +1162,27 @@ impl Drop for LinuxAudio {
     }
 }
 
+
+#[cfg(test)]
+mod keysym_tests {
+    use super::*;
+
+    #[test]
+    fn cyrillic_keysyms() {
+        assert_eq!(keysym('а'), Some(0x6c1)); // Cyrillic_a
+        assert_eq!(keysym('А'), Some(0x6e1));
+        assert_eq!(keysym('в'), Some(0x6d7)); // Cyrillic_ve
+        assert_eq!(keysym('я'), Some(0x6d1));
+        assert_eq!(keysym('ъ'), Some(0x6df));
+        assert_eq!(keysym('Ю'), Some(0x6e0));
+        assert_eq!(keysym('ё'), Some(0x6a3));
+        assert_eq!(keysym('f'), Some(0x66));
+        assert_eq!(keysym('€'), Some(0x0100_20ac));
+        assert_eq!(script_of('ж'), Some(Script::Cyrillic));
+        assert_eq!(script_of('7'), None);
+        assert_eq!(layout_script("ru"), Script::Cyrillic);
+        assert_eq!(layout_script("us"), Script::Latin);
+        assert!(layout_types('q') && layout_types('ы') && layout_types('\n'));
+        assert!(!layout_types('😄') && !layout_types('€') && !layout_types('é'));
+    }
+}

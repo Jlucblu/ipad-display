@@ -3,6 +3,19 @@
 ## Done
 
 ### 2026-12-15
+- **Linux: typing from the iPad works in any layout.** Mutter types a keysym only if the active layout
+  has it: with RU active no Latin letter came through, and Cyrillic never did (it was sent as Unicode
+  keysyms, the ru layout lists Cyrillic_a…). Cyrillic now goes as the layout's keysyms; before a letter of
+  the other script the host switches GNOME's layout the way the user would (Super+Space, steps from the
+  MRU list); characters no layout has (emoji, €, é) go through Unicode entry (Ctrl+Shift+U, hex, Space —
+  GTK and IBus). Tested on the iPad: English, Russian and emoji in the text editor and the browser.
+  The host logs the first keyboard input of a session (never what was typed).
+- **Safety net: no stale Bonjour records.** The host's shared mdns-sd daemon answered from its cache:
+  right after the user tapped Disconnect it still saw the iPad "at" another computer and dropped the
+  safety net. Each look now uses a fresh daemon. Tested: Disconnect → no knock.
+- **Linux: clean exit on SIGTERM during a session** (was SIGSEGV: the NVIDIA driver's exit handlers ran
+  under threads still encoding). The host exits with `_exit` after the Bonjour goodbye, and unmutes the
+  computer first if it had muted it.
 - **Keyboard bar for every computer:** framed keys with gaps between them (arrows were easy to miss);
   modifiers by position — ctrl, ⊞ (⌥), alt (⌘) — sent as "second / third key" and turned into the host's
   own keys (Win/Super and Alt on Windows and Linux, ⌥ and ⌘ on a Mac). Shortcuts follow the key position:
@@ -12,7 +25,8 @@
   1664×1248; NVENC takes ~2.5 ms. The frame goes `glupload → glcolorconvert → glcolorscale` (OpenGL on
   the NVIDIA card, where GNOME renders too) into `nvh264enc` (p1, ultra-low-latency, no B-frames).
   Bitrate changes apply in place (no keyframe). Order: NVENC, VA-API, x264; `IPD_ENCODER=nv|va|x264`
-  overrides; if NVENC fails the host switches to VA-API for the rest of its run. To check on the iPad.
+  overrides; if NVENC fails the host switches to VA-API for the rest of its run. Tested on the iPad over USB:
+  latency 8.5–10 ms (was ~15 ms), sharp picture, no artifacts.
 - **Safety net for reconnects** (host on macOS and Linux; Windows: stub): when a Wi-Fi session ends without
   the iPad leaving for another computer and the iPad does not come back by itself, the host knocks on it.
   It knocks only on an iPad that has announced `auto=1` (free, not disconnected by its user, not

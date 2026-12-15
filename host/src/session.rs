@@ -590,6 +590,7 @@ fn reader_loop(
     media: &Media,
     left: &AtomicBool,
 ) -> Result<()> {
+    let mut typed = false;
     loop {
         let (ty, p) = r.recv()?;
         match ty {
@@ -676,11 +677,19 @@ fn reader_loop(
             }
             c2h::LOG => eprintln!("iPad: {}", String::from_utf8_lossy(&p)),
             c2h::KEY_TEXT => {
+                if !typed {
+                    typed = true;
+                    eprintln!("keyboard: first input of the session (text)"); // contents never logged: passwords
+                }
                 if let Ok(text) = std::str::from_utf8(&p) {
                     stream.key_text(text);
                 }
             }
             c2h::KEY if p.len() >= 3 => {
+                if !typed {
+                    typed = true;
+                    eprintln!("keyboard: first input of the session (key)");
+                }
                 let (hid, mods) = (u16::from_be_bytes([p[0], p[1]]), positional_mods(p[2]));
                 if mods != 0 {
                     eprintln!("key: hid 0x{hid:02x} with {}{}{}{}", if mods & 1 != 0 { "ctrl " } else { "" },

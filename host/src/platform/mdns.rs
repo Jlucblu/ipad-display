@@ -19,6 +19,7 @@ static EXIT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0)
 
 extern "C" {
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    fn _exit(code: i32) -> !;
 }
 
 extern "C" fn on_signal(sig: i32) {
@@ -45,8 +46,11 @@ fn exit_handler(daemon: &'static mdns_sd::ServiceDaemon) {
                     let _ = rx.recv_timeout(std::time::Duration::from_secs(1));
                 }
             }
+            super::before_exit();
             eprintln!("withdrawn from Bonjour, exiting");
-            std::process::exit(128 + sig);
+            // no atexit handlers: with a session running, the NVIDIA driver's (CUDA, OpenGL) crashed
+            // tearing down under the threads still using it
+            unsafe { _exit(128 + sig) };
         });
     });
 }
@@ -68,7 +72,9 @@ fn daemon() -> Result<&'static mdns_sd::ServiceDaemon> {
 pub fn browse(service_type: &str, wait: std::time::Duration) -> Result<Vec<super::Found>> {
     use std::time::Instant;
     let ty = format!("{service_type}.local.");
-    let daemon = daemon()?;
+    // a daemon of its own: the shared one keeps a cache, and a cached TXT record can say where the
+    // iPad was minutes ago (seen: "shows another computer" right after the user disconnected it here)
+    let daemon = mdns_sd::ServiceDaemon::new()?;
     let rx = daemon.browse(&ty)?;
     let end = Instant::now() + wait;
     let mut found: Vec<super::Found> = Vec::new();
@@ -86,6 +92,7 @@ pub fn browse(service_type: &str, wait: std::time::Duration) -> Result<Vec<super
         }
     }
     let _ = daemon.stop_browse(&ty);
+    let _ = daemon.shutdown();
     Ok(found)
 }
 

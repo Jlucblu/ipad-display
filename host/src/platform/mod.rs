@@ -177,6 +177,12 @@ pub fn display_retry_later(e: &anyhow::Error) -> bool {
 #[cfg(not(target_os = "macos"))]
 mod mdns;
 
+#[cfg(target_os = "linux")]
+pub use linux::before_exit;
+/// Last things before the process exits on a signal (Linux: unmute the computer).
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn before_exit() {}
+
 /// A service found over Bonjour.
 #[allow(dead_code)]
 pub struct Found {

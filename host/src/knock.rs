@@ -196,7 +196,8 @@ pub fn safety_net(hub: &Hub) {
             match seen {
                 Seen::Elsewhere => {
                     drop(lost);
-                    forget("it shows another computer");
+                    let at = found.as_ref().and_then(|f| f.txt.get("atn").cloned()).unwrap_or_default();
+                    forget(&format!("it shows another computer, '{at}'"));
                     continue;
                 }
                 Seen::Waiting => {
