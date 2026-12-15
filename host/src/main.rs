@@ -1,3 +1,4 @@
+mod audio_codec;
 mod conn;
 mod hub;
 mod input;

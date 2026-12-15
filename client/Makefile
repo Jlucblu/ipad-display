@@ -1,14 +1,32 @@
 CC      := xcrun clang
 SDK_IOS ?= $(abspath ../toolchain/iPhoneOS14.5.sdk)
 BUILD   := build
-CFLAGS  := -fobjc-arc -O2 -g -Wall -Wno-unused-parameter -Icommon -I../third_party/monocypher -Werror=unguarded-availability
+OPUS    := ../third_party/opus
+CFLAGS  := -fobjc-arc -O2 -g -Wall -Wno-unused-parameter -Icommon -I../third_party/monocypher -I$(OPUS)/include -Werror=unguarded-availability
 MONO    := ../third_party/monocypher
 DEPS    := common/IPDClient.m common/IPDClient.h common/IPDAudioPlayer.m common/IPDAudioPlayer.h \
            common/IPDSecure.m common/IPDSecure.h common/IPDReassembly.c common/IPDReassembly.h \
-           common/IPDInput.c common/IPDInput.h $(MONO)/monocypher.c
+           common/IPDInput.c common/IPDInput.h common/IPDAudioDecode.c common/IPDAudioDecode.h $(MONO)/monocypher.c
 APP     := $(BUILD)/ios/Payload/IPadDisplay.app
 
 all: ios viewer
+
+# --- libopus (vendored, third_party/opus): system audio from the host; built once per target ---
+OPUS_SRC := $(wildcard $(OPUS)/src/*.c $(OPUS)/celt/*.c $(OPUS)/silk/*.c $(OPUS)/silk/float/*.c)
+OPUS_DEF := -O2 -w -DOPUS_BUILD -DUSE_ALLOCA -DHAVE_LRINTF -DHAVE_LRINT -I$(OPUS)/include -I$(OPUS)/celt -I$(OPUS)/silk -I$(OPUS)/silk/float -I$(OPUS)/src
+IOS_T    := -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS)
+MAC_T    := -target $(shell uname -m)-apple-macos12.0
+
+$(BUILD)/ios/opus/%.o: $(OPUS)/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(IOS_T) $(OPUS_DEF) -c $< -o $@
+$(BUILD)/mac/opus/%.o: $(OPUS)/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(MAC_T) $(OPUS_DEF) -c $< -o $@
+$(BUILD)/ios/libopus.a: $(OPUS_SRC:$(OPUS)/%.c=$(BUILD)/ios/opus/%.o)
+	xcrun libtool -static -o $@ $^
+$(BUILD)/mac/libopus.a: $(OPUS_SRC:$(OPUS)/%.c=$(BUILD)/mac/opus/%.o)
+	xcrun libtool -static -o $@ $^
 
 # --- iPad (armv7s, iOS 10) ---
 ios: $(BUILD)/IPadDisplay.ipa
@@ -21,9 +39,9 @@ $(ICON_STAMP): ios/icon/make_icon.swift
 	xcrun swift ios/icon/make_icon.swift $(APP)
 	@touch $@
 
-$(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h ios/IPDHostPicker.m ios/IPDHostPicker.h ios/IPDKeyboard.m ios/IPDKeyboard.h ios/IPDIcons.c ios/IPDIcons.h $(DEPS)
+$(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h ios/IPDHostPicker.m ios/IPDHostPicker.h ios/IPDKeyboard.m ios/IPDKeyboard.h ios/IPDIcons.c ios/IPDIcons.h $(DEPS) $(BUILD)/ios/libopus.a
 	@mkdir -p $(APP)
-	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m ios/IPDHostPicker.m ios/IPDKeyboard.m ios/IPDIcons.c common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c common/IPDInput.c $(MONO)/monocypher.c -o $@ \
+	$(CC) $(IOS_T) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m ios/IPDHostPicker.m ios/IPDKeyboard.m ios/IPDIcons.c common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c common/IPDInput.c common/IPDAudioDecode.c $(MONO)/monocypher.c $(BUILD)/ios/libopus.a -o $@ \
 		-framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework CoreGraphics -framework AudioToolbox
 
 $(APP)/Info.plist: ios/Info.plist
@@ -62,22 +80,27 @@ icons-preview: ios/IPDIcons.c ios/IPDIcons.h tests/icons_preview.c
 # --- test receiver for the Mac ---
 viewer: $(BUILD)/ipd-viewer
 
-$(BUILD)/ipd-viewer: macos-viewer/main.m $(DEPS)
+$(BUILD)/ipd-viewer: macos-viewer/main.m $(DEPS) $(BUILD)/mac/libopus.a
 	@mkdir -p $(BUILD)
-	$(CC) -target $(shell uname -m)-apple-macos12.0 $(CFLAGS) macos-viewer/main.m common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c common/IPDInput.c $(MONO)/monocypher.c -o $@ \
+	$(CC) $(MAC_T) $(CFLAGS) macos-viewer/main.m common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c common/IPDInput.c common/IPDAudioDecode.c $(MONO)/monocypher.c $(BUILD)/mac/libopus.a -o $@ \
 		-framework Cocoa -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework AudioToolbox
 
 # --- tests (on the Mac, under AddressSanitizer + UBSan; ASan reports exit with 86) ---
 TEST_FLAGS := -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Icommon -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-test: $(BUILD)/test_reassembly $(BUILD)/test_input $(BUILD)/test_seal
+test: $(BUILD)/test_reassembly $(BUILD)/test_input $(BUILD)/test_seal $(BUILD)/test_audio
 	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_reassembly $(T)
 	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_input
+	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_audio
 	$(BUILD)/test_seal
 
 $(BUILD)/test_seal: tests/test_seal.m common/IPDSecure.m common/IPDSecure.h
 	@mkdir -p $(BUILD)
 	$(CC) -fobjc-arc -O1 -g -Wall -Icommon -I$(MONO) tests/test_seal.m common/IPDSecure.m $(MONO)/monocypher.c -framework Foundation -o $@
+
+$(BUILD)/test_audio: tests/test_audio.c common/IPDAudioDecode.c common/IPDAudioDecode.h $(BUILD)/mac/libopus.a
+	@mkdir -p $(BUILD)
+	$(CC) $(TEST_FLAGS) -I$(OPUS)/include tests/test_audio.c common/IPDAudioDecode.c $(BUILD)/mac/libopus.a -o $@
 
 $(BUILD)/test_input: tests/test_input.c common/IPDInput.c common/IPDInput.h
 	@mkdir -p $(BUILD)

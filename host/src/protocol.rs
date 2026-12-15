@@ -86,6 +86,8 @@ pub struct Hello {
     pub russian: bool,
     /// optional flags byte, bit 0: the client plays audio
     pub wants_audio: bool,
+    /// flags bit 1: the client decodes Opus audio (otherwise PCM)
+    pub opus: bool,
 }
 
 impl Hello {
@@ -100,6 +102,7 @@ impl Hello {
             max_fps: p[6],
             russian: p.get(7) == Some(&1),
             wants_audio: p.get(8).is_some_and(|f| f & 1 != 0),
+            opus: p.get(8).is_some_and(|f| f & 2 != 0),
         })
     }
 }

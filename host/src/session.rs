@@ -509,7 +509,7 @@ pub fn run(
             r
         });
         let au = sc.spawn(|| {
-            let r = audio_loop(arx, &writer, &alive, &udp);
+            let r = audio_loop(arx, &writer, &alive, &udp, hello.opus);
             alive.store(false, Ordering::SeqCst);
             r
         });
@@ -651,8 +651,9 @@ fn nack(media: &Media, p: &[u8]) -> std::io::Result<()> {
 }
 
 /// Sends captured audio as it arrives; the format goes out first and whenever it changes.
-fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool, udp: &Mutex<Option<UdpTx>>) -> Result<()> {
+fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool, udp: &Mutex<Option<UdpTx>>, opus: bool) -> Result<()> {
     let mut format = (0u32, 0u8);
+    let mut enc: Option<crate::audio_codec::OpusEnc> = None; // None: PCM (an older client, or a rate Opus does not take)
     while alive.load(Ordering::SeqCst) {
         let pkt = match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(p) => p,
@@ -660,14 +661,23 @@ fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool, udp:
         };
         if (pkt.rate, pkt.channels) != format {
             format = (pkt.rate, pkt.channels);
-            send(w, h2c::AUDIO_CONFIG, &[&pkt.rate.to_be_bytes(), &[pkt.channels]])?;
+            enc = if opus { crate::audio_codec::OpusEnc::new(pkt.rate, pkt.channels) } else { None };
+            let codec = if enc.is_some() { crate::audio_codec::CODEC_OPUS } else { crate::audio_codec::CODEC_PCM };
+            eprintln!("audio out: {} Hz, {} ch, {}", pkt.rate, pkt.channels, if enc.is_some() { "Opus" } else { "PCM" });
+            send(w, h2c::AUDIO_CONFIG, &[&pkt.rate.to_be_bytes(), &[pkt.channels, codec]])?;
         }
-        let mut u = udp.lock().unwrap();
-        match u.as_mut() {
-            Some(u) => u.send_audio(&pkt.pcm)?,
-            None => {
-                drop(u);
-                send(w, h2c::AUDIO, &[&pkt.pcm])?;
+        let packets = match enc.as_mut() {
+            Some(e) => e.push(&pkt.pcm),
+            None => vec![pkt.pcm],
+        };
+        for p in packets {
+            let mut u = udp.lock().unwrap();
+            match u.as_mut() {
+                Some(u) => u.send_audio(&p)?,
+                None => {
+                    drop(u);
+                    send(w, h2c::AUDIO, &[&p])?;
+                }
             }
         }
     }

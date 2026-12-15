@@ -5,6 +5,8 @@
 #endif
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdlib.h>
+#include "IPDAudioDecode.h"
 
 // Jitter buffer: start (and restart after an underrun) once `target` is queued; if clock drift
 // lets more than target + 60 ms pile up, skip back to target so latency does not creep.
@@ -59,7 +61,12 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
     AudioComponentInstance _unit;
     IPDRing *_ring;
     uint32_t _rate, _channels;
+    uint8_t _codec;
     uint32_t _pausedRate, _pausedChannels; // the format to restart with; 0 when not paused
+    uint8_t _pausedCodec;
+    IPDAudioDec *_dec;
+    int16_t *_pcm; // decoded packet (up to 120 ms)
+    size_t _pcmCap;
     NSLock *_lock;
 }
 
@@ -70,20 +77,23 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
 
 - (void)dealloc { [self stopLocked]; }
 
-- (void)configureRate:(uint32_t)rate channels:(uint32_t)channels {
+- (void)configureRate:(uint32_t)rate channels:(uint32_t)channels codec:(uint8_t)codec {
     if (!rate || !channels || channels > 8) return;
     [_lock lock];
     if (_pausedRate) {
         _pausedRate = rate;
         _pausedChannels = channels;
-    } else if (!(_unit && rate == _rate && channels == _channels)) {
+        _pausedCodec = codec;
+    } else if (!(_unit && rate == _rate && channels == _channels && codec == _codec)) {
         [self stopLocked];
-        [self startRate:rate channels:channels];
+        [self startRate:rate channels:channels codec:codec];
     }
     [_lock unlock];
 }
 
-- (void)startRate:(uint32_t)rate channels:(uint32_t)channels {
+- (void)startRate:(uint32_t)rate channels:(uint32_t)channels codec:(uint8_t)codec {
+    IPDAudioDec *dec = ipd_adec_new(rate, (uint8_t)channels, codec);
+    if (!dec) { NSLog(@"ipd: audio format not supported (%u Hz, %u ch, codec %u)", rate, channels, codec); return; }
 #if TARGET_OS_IPHONE
     AVAudioSession *session = AVAudioSession.sharedInstance;
     [session setCategory:AVAudioSessionCategoryPlayback withOptions:AVAudioSessionCategoryOptionMixWithOthers error:nil];
@@ -113,7 +123,7 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
     };
     AudioComponent comp = AudioComponentFindNext(NULL, &desc);
     AudioComponentInstance unit = NULL;
-    if (!comp || AudioComponentInstanceNew(comp, &unit) != noErr) { free(rb->buf); free(rb); return; }
+    if (!comp || AudioComponentInstanceNew(comp, &unit) != noErr) { free(rb->buf); free(rb); ipd_adec_free(dec); return; }
 
     AudioStreamBasicDescription fmt = {
         .mSampleRate = rate,
@@ -134,27 +144,41 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
         NSLog(@"ipd: audio output failed (%d)", (int)st);
         AudioComponentInstanceDispose(unit);
         free(rb->buf); free(rb);
+        ipd_adec_free(dec);
         return;
     }
+    _dec = dec;
+    _codec = codec;
+    _pcmCap = (size_t)(rate * 0.12) * channels;
+    _pcm = malloc(_pcmCap * sizeof(int16_t));
     _unit = unit;
     _ring = rb;
     _rate = rate;
     _channels = channels;
 }
 
-- (void)push:(const void *)pcm length:(size_t)bytes {
+static void ringWrite(IPDRing *rb, const int16_t *src, uint64_t n) {
+    uint64_t w = atomic_load_explicit(&rb->w, memory_order_relaxed);
+    uint64_t r = atomic_load_explicit(&rb->r, memory_order_acquire);
+    if (n > rb->cap - (w - r)) return; // the buffer is full: drop this chunk
+    for (uint64_t i = 0; i < n; i++) rb->buf[(w + i) % rb->cap] = src[i];
+    atomic_store_explicit(&rb->w, w + n, memory_order_release);
+}
+
+- (void)push:(const void *)packet length:(size_t)bytes {
     [_lock lock];
-    IPDRing *rb = _ring;
-    if (rb) {
-        uint64_t n = bytes / sizeof(int16_t);
-        n -= n % rb->channels;
-        uint64_t w = atomic_load_explicit(&rb->w, memory_order_relaxed);
-        uint64_t r = atomic_load_explicit(&rb->r, memory_order_acquire);
-        if (n <= rb->cap - (w - r)) { // otherwise the buffer is full: drop this chunk
-            const int16_t *src = pcm;
-            for (uint64_t i = 0; i < n; i++) rb->buf[(w + i) % rb->cap] = src[i];
-            atomic_store_explicit(&rb->w, w + n, memory_order_release);
-        }
+    if (_ring && _dec) {
+        int frames = ipd_adec_packet(_dec, packet, bytes, _pcm, _pcmCap);
+        if (frames > 0) ringWrite(_ring, _pcm, (uint64_t)frames * _ring->channels);
+    }
+    [_lock unlock];
+}
+
+- (void)pushLost:(int)count {
+    [_lock lock];
+    if (_ring && _dec) {
+        int frames = ipd_adec_lost(_dec, count, _pcm, _pcmCap);
+        if (frames > 0) ringWrite(_ring, _pcm, (uint64_t)frames * _ring->channels);
     }
     [_lock unlock];
 }
@@ -170,9 +194,11 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
     [_lock lock];
     if (_unit && !_pausedRate) {
         uint32_t rate = _rate, channels = _channels;
+        uint8_t codec = _codec;
         [self stopLocked];
         _pausedRate = rate;
         _pausedChannels = channels;
+        _pausedCodec = codec;
     }
     [_lock unlock];
 }
@@ -180,8 +206,9 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
 - (void)resume {
     [_lock lock];
     uint32_t rate = _pausedRate, channels = _pausedChannels;
+    uint8_t codec = _pausedCodec;
     _pausedRate = _pausedChannels = 0;
-    if (rate && !_unit) [self startRate:rate channels:channels];
+    if (rate && !_unit) [self startRate:rate channels:channels codec:codec];
     [_lock unlock];
 }
 
@@ -193,7 +220,13 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
         _unit = NULL;
     }
     if (_ring) { free(_ring->buf); free(_ring); _ring = NULL; }
+    ipd_adec_free(_dec);
+    _dec = NULL;
+    free(_pcm);
+    _pcm = NULL;
+    _pcmCap = 0;
     _rate = _channels = 0;
+    _codec = 0;
 }
 
 @end

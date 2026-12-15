@@ -8,7 +8,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 ## Client → host
 | Type | Name | Payload |
 |---|---|---|
-| 0x01 | HELLO | u16 version · u16 screen width px · u16 screen height px · u8 max fps · *optional: u8 language (1 = Russian, otherwise English) · u8 flags (bit 0 = plays audio)* |
+| 0x01 | HELLO | u16 version · u16 screen width px · u16 screen height px · u8 max fps · *optional: u8 language (1 = Russian, otherwise English) · u8 flags (bit 0 = plays audio, bit 1 = decodes Opus)* |
 | 0x02 | FRAME_SHOWN | u32 frame_id — the frame was handed to the display layer |
 | 0x03 | PONG | u64 — echo of the PING value |
 | 0x04 | KEYFRAME_REQ | — (decoder error, a keyframe is needed) |
@@ -28,8 +28,8 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x82 | FRAME | u32 frame_id · u8 flags (bit 0 = keyframe) · H.264 AVCC (NAL units with 4-byte lengths) |
 | 0x83 | PING | u64 host time, µs |
 | 0x84 | STATS | UTF-8 line for the overlay, in the client's language |
-| 0x85 | AUDIO_CONFIG | u32 sample rate · u8 channels — sent before the first AUDIO and on change |
-| 0x86 | AUDIO | PCM, signed 16-bit **little-endian**, interleaved (~5 ms per message) |
+| 0x85 | AUDIO_CONFIG | u32 sample rate · u8 channels · *optional: u8 codec (0 PCM, 1 Opus)* — sent before the first AUDIO and on change |
+| 0x86 | AUDIO | codec 0: PCM, signed 16-bit **little-endian**, interleaved (~5 ms per message); codec 1: one Opus packet (10 ms, CELT low-delay, ~96 kbit/s stereo) |
 | 0x87 | AUDIO_STATE | u8 audio mode now in effect (reply to AUDIO_MODE, once after HELLO, and when the computer's menu switches it) |
 | 0x8B | INPUT_UDP | — input datagrams from the client arrive (see UDP input); sent once per UDP setup |
 | 0x8A | SLEEP | u8 1 = the computer's screens are asleep (or the computer is going to sleep), 0 = awake. Sent after HELLO and on every change; the client goes dark and lets the iPad lock itself, and its next touch sends WAKE instead of a click |
@@ -88,7 +88,7 @@ nonce = seq as u64 little-endian, then 0x75, then zeros. Bodies:
 |---|---|
 | 1 video chunk | u32 frame_id · u16 index · u16 count · u8 flags (bit 0 keyframe, bit 1 config prefix) · u32 frame length · ≤1200 B |
 | 2 parity | the chunk header (index = first chunk of the group) · u16 chunks in group · XOR of those chunks (zero-padded), ≤1200 B |
-| 3 audio | u32 seq · PCM as in AUDIO |
+| 3 audio | u32 seq · payload as in AUDIO (a gap in seq: Opus conceals up to 5 lost packets) |
 | 4 probe | — (sent once after UDP_READY) |
 
 A frame is its bytes split into chunks of 1200; each group of 10 chunks gets one parity datagram, so one

@@ -7,6 +7,28 @@ fn main() {
         .opt_level(3)
         .compile("monocypher");
 
+    // libopus (system audio), vendored: the same code on every host and on the iPad
+    println!("cargo:rerun-if-changed=../third_party/opus");
+    let mut opus = cc::Build::new();
+    for dir in ["src", "celt", "silk", "silk/float"] {
+        for e in std::fs::read_dir(format!("../third_party/opus/{dir}")).expect("third_party/opus") {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "c") {
+                opus.file(p);
+            }
+        }
+    }
+    for inc in ["include", "celt", "silk", "silk/float", "src"] {
+        opus.include(format!("../third_party/opus/{inc}"));
+    }
+    opus.define("OPUS_BUILD", None)
+        .define("USE_ALLOCA", None)
+        .define("HAVE_LRINTF", None)
+        .define("HAVE_LRINT", None)
+        .opt_level(2)
+        .warnings(false)
+        .compile("opus");
+
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if os == "macos" {
         println!("cargo:rerun-if-changed=src/platform/macos_shim.m");

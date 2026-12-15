@@ -3,6 +3,7 @@
 #import "IPDSecure.h"
 #import "IPDReassembly.h"
 #import "IPDInput.h"
+#import "IPDAudioDecode.h"
 #import <CoreMedia/CoreMedia.h>
 #import <QuartzCore/QuartzCore.h>
 #include <sys/socket.h>
@@ -742,7 +743,7 @@ static BOOL isLoopbackPeer(int fd) {
     hello[6] = _maxFps;
     // UI language iOS picked for the app: the host sends stats in the same language
     hello[7] = [NSBundle.mainBundle.preferredLocalizations.firstObject hasPrefix:@"ru"] ? 1 : 0;
-    hello[8] = _audioEnabled ? 1 : 0; // flags: bit 0 — play system audio
+    hello[8] = (_audioEnabled ? 1 : 0) | 2; // flags: bit 0 — play system audio, bit 1 — Opus decoded here
     [self send:C2H_HELLO payload:hello length:sizeof hello];
     _udpRetryAt = 0;
     if (secure) [self startUdpBeside:fd];
@@ -795,7 +796,7 @@ static BOOL isLoopbackPeer(int fd) {
                     break;
                 }
                 case H2C_AUDIO_CONFIG:
-                    if (_audioEnabled && plen >= 5) [_audio configureRate:rd32(pl) channels:pl[4]];
+                    if (_audioEnabled && plen >= 5) [_audio configureRate:rd32(pl) channels:pl[4] codec:plen >= 6 ? pl[5] : IPD_CODEC_PCM];
                     break;
                 case H2C_AUDIO:
                     if (_audioEnabled) [_audio push:pl length:plen];
@@ -968,6 +969,8 @@ static void udpLog(void *ctx, const char *message) {
             if (bl > 5 && b[0] == 3) { // audio: play in order, skip duplicates and late ones
                 uint32_t seq = rd32(b + 1);
                 if (!haveAudio || (int32_t)(seq - lastAudio) > 0) {
+                    int32_t gap = haveAudio ? (int32_t)(seq - lastAudio) - 1 : 0;
+                    if (_audioEnabled && gap > 0 && gap <= 5) [_audio pushLost:gap]; // a longer gap: let it underrun
                     haveAudio = YES; lastAudio = seq;
                     if (_audioEnabled) [_audio push:b + 5 length:bl - 5];
                 }

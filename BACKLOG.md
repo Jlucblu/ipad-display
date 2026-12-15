@@ -251,7 +251,8 @@
        before the frame is done; large frames (keyframes, full-screen changes) make the 17 ms tail.
     3. *Wi-Fi: the iPad 4 radio (802.11n, one antenna)* makes the tail. Free air time: **audio is
        uncompressed PCM, a constant 1.5 Mbit/s — about 40% of the Wi-Fi traffic** at the median video rate;
-       AAC-ELD or Opus would need 64–128 kbit/s. Intra-refresh instead of keyframes (no bursts). Fewer pings
+       ~~AAC-ELD or Opus would need 64–128 kbit/s~~ Opus since 2026-12-15 (libopus vendored for every host
+       and the iPad, 10 ms packets, ~96 kbit/s; PCM stays for older clients). Intra-refresh instead of keyframes (no bursts). Fewer pings
        if the radio stays awake anyway (see 9).
     4. ~~*Input over Wi-Fi rides TCP*~~ measured and moved to UDP 2026-12-15 (to check on the device): with a
        finger moving, half the seconds had a pause of 100–480 ms between moves (uplink p95 +70 ms median,
