@@ -7,4 +7,8 @@
 // Queues samples; call from a single producer thread.
 - (void)push:(const void *)pcm length:(size_t)bytes;
 - (void)stop;
+// The app went to the background: stop output but keep the format (pushes are dropped meanwhile);
+// -resume starts it again. A format configured while paused is kept for -resume.
+- (void)pause;
+- (void)resume;
 @end

@@ -37,6 +37,10 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     BOOL _userConnecting;   // connecting to a computer the user picked: no safety-net knocks meanwhile
     NSUInteger _darkEpoch;  // counts dark spells, so a timer from an earlier one does nothing
     CGFloat _savedBrightness;
+    BOOL _hostAsleep;       // what the computer last said; applied once the app is in front again
+    BOOL _inBackground;
+    UIBackgroundTaskIdentifier _bgTask; // keeps the session through a short trip to the background
+    NSUInteger _bgEpoch;    // counts trips to the background, so a timer from an earlier one does nothing
 }
 
 - (void)loadView {
@@ -96,8 +100,6 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     [self.view addSubview:_toast];
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserver:self selector:@selector(keyboardFrameWillChange:) name:UIKeyboardWillChangeFrameNotification object:nil];
-    [nc addObserver:_client selector:@selector(suspend) name:UIApplicationDidEnterBackgroundNotification object:nil];
-    [nc addObserver:_client selector:@selector(resume) name:UIApplicationWillEnterForegroundNotification object:nil];
     [nc addObserver:self selector:@selector(willEnterForeground) name:UIApplicationWillEnterForegroundNotification object:nil];
     [nc addObserver:self selector:@selector(didEnterBackground) name:UIApplicationDidEnterBackgroundNotification object:nil];
     [_client start];
@@ -133,13 +135,46 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     [_advert setTXTRecordData:[NSNetService dataFromTXTRecordDictionary:t]];
 }
 
+// How long a session survives in the background (a glance at another app, the lock button).
+static const NSTimeInterval kBackgroundGrace = 30;
+
 - (void)didEnterBackground {
-    [self leaveDark]; // gives the brightness back; the computer says again whether it sleeps on reconnect
+    _inBackground = YES;
+    [self leaveDark]; // gives the brightness back; dark again on return if the computer still sleeps
     [_picker stopBrowsing];
     [_advert stop];
+    if (!_client.connected) { [_client suspend]; return; }
+    // keep the session for a while: iOS lets the network threads run under a background task
+    [_client pauseMedia];
+    NSUInteger epoch = ++_bgEpoch;
+    _bgTask = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"ipd.session" expirationHandler:^{
+        [self endBackgroundGrace];
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kBackgroundGrace * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self->_bgEpoch == epoch && self->_inBackground) [self endBackgroundGrace];
+    });
+}
+
+// Away too long (or iOS wants the time back): end the session as before; the return reconnects.
+- (void)endBackgroundGrace {
+    _bgEpoch++;
+    [_client suspend];
+    [self endBackgroundTask];
+}
+
+- (void)endBackgroundTask {
+    if (_bgTask == UIBackgroundTaskInvalid) return;
+    [UIApplication.sharedApplication endBackgroundTask:_bgTask];
+    _bgTask = UIBackgroundTaskInvalid;
 }
 
 - (void)willEnterForeground {
+    _inBackground = NO;
+    _bgEpoch++;
+    [self endBackgroundTask];
+    [_client resume];
+    [_client resumeMedia];
+    if (_client.connected && _hostAsleep) [self goDark];
     // back from the lock screen: look for computers again and return to the last one
     if (!_client.connected) {
         _picker.autoConnectName = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
@@ -203,6 +238,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 // The computer's screens went to sleep: go dark too and let the iPad lock itself after its auto-lock
 // time. The first touch only wakes the computer (it is not a click).
 - (void)ipdClientHostAsleep:(BOOL)asleep {
+    _hostAsleep = asleep;
+    if (_inBackground) return; // never dim the screen under another app
     if (asleep) [self goDark];
     else [self leaveDark];
 }

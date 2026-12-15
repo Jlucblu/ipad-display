@@ -59,6 +59,7 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
     AudioComponentInstance _unit;
     IPDRing *_ring;
     uint32_t _rate, _channels;
+    uint32_t _pausedRate, _pausedChannels; // the format to restart with; 0 when not paused
     NSLock *_lock;
 }
 
@@ -72,7 +73,10 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
 - (void)configureRate:(uint32_t)rate channels:(uint32_t)channels {
     if (!rate || !channels || channels > 8) return;
     [_lock lock];
-    if (!(_unit && rate == _rate && channels == _channels)) {
+    if (_pausedRate) {
+        _pausedRate = rate;
+        _pausedChannels = channels;
+    } else if (!(_unit && rate == _rate && channels == _channels)) {
         [self stopLocked];
         [self startRate:rate channels:channels];
     }
@@ -158,6 +162,26 @@ static OSStatus renderCallback(void *ref, AudioUnitRenderActionFlags *flags, con
 - (void)stop {
     [_lock lock];
     [self stopLocked];
+    _pausedRate = _pausedChannels = 0;
+    [_lock unlock];
+}
+
+- (void)pause {
+    [_lock lock];
+    if (_unit && !_pausedRate) {
+        uint32_t rate = _rate, channels = _channels;
+        [self stopLocked];
+        _pausedRate = rate;
+        _pausedChannels = channels;
+    }
+    [_lock unlock];
+}
+
+- (void)resume {
+    [_lock lock];
+    uint32_t rate = _pausedRate, channels = _pausedChannels;
+    _pausedRate = _pausedChannels = 0;
+    if (rate && !_unit) [self startRate:rate channels:channels];
     [_lock unlock];
 }
 

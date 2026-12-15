@@ -54,6 +54,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
 - (void)deliverFrame:(uint32_t)frameId flags:(uint8_t)flags data:(const uint8_t *)d length:(size_t)len;
 - (void)sendNack:(uint32_t)frameId missing:(const uint16_t *)missing count:(uint16_t)count;
 - (void)streamLost;
+- (void)reassemblyWantsKeyframe;
 @end
 
 @implementation IPDClient {
@@ -76,6 +77,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     IPDKeyWait _keyWait; // under _keyLock: the TCP reader and the UDP thread both decode
     pthread_mutex_t _keyLock;
     BOOL _firstShown; // session thread: log the first frame handed to the display
+    BOOL _paused;     // under _keyLock: in the background with the session kept, frames are dropped
     IPDAudioPlayer *_audio;
     // UDP media (network sessions): while _udpMedia is set, video arrives on the UDP thread only
     volatile BOOL _udpMedia;
@@ -256,6 +258,29 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     pthread_mutex_lock(&_lock);
     if (_fd >= 0) shutdown(_fd, SHUT_RDWR);
     pthread_mutex_unlock(&_lock);
+}
+
+- (void)pauseMedia {
+    pthread_mutex_lock(&_keyLock);
+    _paused = YES;
+    _keyWait.waiting = true; // the frames dropped meanwhile break the chain: start again from a keyframe
+    pthread_mutex_unlock(&_keyLock);
+    [_audio pause];
+    if (self.connected) [self remoteLog:@"in the background: session kept, video paused"];
+}
+
+- (void)resumeMedia {
+    pthread_mutex_lock(&_keyLock);
+    BOOL was = _paused;
+    _paused = NO;
+    if (was) _keyWait.lastRequest = nowSec(); // asked right below; the next ask comes only if this is lost
+    pthread_mutex_unlock(&_keyLock);
+    if (!was) return;
+    [_audio resume];
+    if (self.connected) {
+        [self send:C2H_KEYFRAME_REQ payload:NULL length:0]; // a static screen sends nothing that would ask
+        [self remoteLog:@"back from the background: asking for a keyframe"];
+    }
 }
 
 - (BOOL)isSuspended {
@@ -751,13 +776,20 @@ static void udpNack(void *ctx, uint32_t frameId, const uint16_t *missing, uint16
     [(__bridge IPDClient *)ctx sendNack:frameId missing:missing count:count];
 }
 static void udpKeyframeRequest(void *ctx) {
-    [(__bridge IPDClient *)ctx send:C2H_KEYFRAME_REQ payload:NULL length:0];
+    [(__bridge IPDClient *)ctx reassemblyWantsKeyframe];
 }
 static void udpLost(void *ctx) {
     [(__bridge IPDClient *)ctx streamLost];
 }
 static void udpLog(void *ctx, const char *message) {
     [(__bridge IPDClient *)ctx remoteLog:@"%@", [NSString stringWithUTF8String:message] ?: @"?"]; // %s is not UTF-8
+}
+
+- (void)reassemblyWantsKeyframe {
+    pthread_mutex_lock(&_keyLock);
+    BOOL paused = _paused;
+    pthread_mutex_unlock(&_keyLock);
+    if (!paused) [self send:C2H_KEYFRAME_REQ payload:NULL length:0]; // in the background: asked on return
 }
 
 - (void)startUdpBeside:(int)tcp {
@@ -910,6 +942,7 @@ static void udpLog(void *ctx, const char *message) {
     size_t len = n - 5;
 
     pthread_mutex_lock(&_keyLock);
+    if (_paused) { pthread_mutex_unlock(&_keyLock); return; } // the layer fails if fed in the background
     if (_layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
         [self remoteLog:@"display layer failed: %@", _layer.error.localizedDescription];
         [_layer flush];

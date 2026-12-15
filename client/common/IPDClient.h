@@ -50,6 +50,11 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 // iOS breaks sockets in the background anyway, and the host reconnects on its own.
 - (void)suspend;
 - (void)resume;
+// A short trip to the background keeps the session: -pauseMedia drops video and audio (iOS cannot show
+// them there) while the connection stays up and answers pings; -resumeMedia asks for a keyframe and
+// carries on. If the app stays away, -suspend ends the session as before.
+- (void)pauseMedia;
+- (void)resumeMedia;
 // Connect to a computer over Wi-Fi. byUser: picked in the menu — ends the current session once
 // paired; otherwise (automatic return to the last computer) it never replaces a running session.
 - (void)connectToHost:(NSString *)host port:(uint16_t)port byUser:(BOOL)byUser;

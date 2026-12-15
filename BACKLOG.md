@@ -290,7 +290,10 @@
        apart: bursty loss with a low RTT → keep the rate (or a mild cut, quick recovery).
     4. *Host: no video into silence.* During the 15 s blackout it sent 58 fps. After ~1 s without a PONG
        send only pings; on the first PONG send a keyframe.
-    5. *Client: a short trip to the background ends the session.* Keep the socket for a few seconds with
+    5. ~~*Client: a short trip to the background ends the session.*~~ done 2026-12-15 (to check on the device):
+       a background task keeps the session for 30 s (video and audio dropped, pings answered, no keyframe
+       requests); on return a keyframe is asked for and the dark screen comes back if the computer sleeps.
+       Meanwhile the host sees no FRAME_SHOWN and backs off to 2 Mbit/s (climbs back in ~10 s; see 4). Keep the socket for a few seconds with
        `beginBackgroundTask` (no video while in the background); a glance at another app no longer
        reconnects.
     6. *The 12 Mbit/s Wi-Fi cap may be too high for the iPad 4* — try 8 Mbit/s and compare, but only after
