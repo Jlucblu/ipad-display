@@ -43,6 +43,7 @@ pub mod h2c {
     pub const BUSY: u8 = 0x88;
     pub const UDP_READY: u8 = 0x89;
     pub const SLEEP: u8 = 0x8A;
+    pub const INPUT_UDP: u8 = 0x8B;
 }
 
 /// Writes a message with a single write to avoid small packets.

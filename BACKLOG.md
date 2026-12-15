@@ -253,8 +253,11 @@
        uncompressed PCM, a constant 1.5 Mbit/s — about 40% of the Wi-Fi traffic** at the median video rate;
        AAC-ELD or Opus would need 64–128 kbit/s. Intra-refresh instead of keyframes (no bursts). Fewer pings
        if the radio stays awake anyway (see 9).
-    4. *Input over Wi-Fi rides TCP*: one lost packet delays every touch behind it; measure, move to UDP with
-       resend if it shows.
+    4. ~~*Input over Wi-Fi rides TCP*~~ measured and moved to UDP 2026-12-15 (to check on the device): with a
+       finger moving, half the seconds had a pause of 100–480 ms between moves (uplink p95 +70 ms median,
+       +227 ms at the 90th percentile) while the Mac needed 9 ms from a move to a frame showing it. Moves,
+       frame acknowledgements and NACKs now go over UDP; presses over both, numbered (PROTOCOL.md, UDP input).
+       The touch measurement stays in the host log ("touch … moves, gap max …").
     5. *A6X decoder limit (H.264 level 4.2)*: not latency, but sharpness — 1664×1248 stretched to 2048×1536.
 
 11. **Wi-Fi drop-outs and stalls: shorten them, do not fight them** (logs 2026-12-15 04:45–07:07).

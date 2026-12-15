@@ -179,6 +179,26 @@ pub fn seal_datagram(key: &[u8; 32], seq: u64, body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Opens a datagram sealed by `seal_datagram`: (seq, body), or None if it fails authentication.
+pub fn open_datagram(key: &[u8; 32], dg: &[u8]) -> Option<(u64, Vec<u8>)> {
+    if dg.len() < 8 + TAG + 1 {
+        return None;
+    }
+    let seq = u64::from_be_bytes(dg[..8].try_into().unwrap());
+    let mut nonce = [0u8; 24];
+    nonce[..8].copy_from_slice(&seq.to_le_bytes());
+    nonce[8] = 0x75;
+    let len = dg.len() - 8 - TAG;
+    let mut text = dg[8..8 + len].to_vec();
+    let rc = unsafe {
+        ffi::crypto_aead_unlock(
+            text.as_mut_ptr(), dg[8 + len..].as_ptr(), key.as_ptr(), nonce.as_ptr(),
+            std::ptr::null(), 0, text.as_ptr(), len,
+        )
+    };
+    (rc == 0).then_some((seq, text))
+}
+
 /// Sending half of a connection, optionally encrypted.
 pub struct Tx {
     pub conn: Box<dyn Conn>,
@@ -367,5 +387,34 @@ impl Security {
         let _ = io::stderr().flush();
         let mut line = String::new();
         io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("y")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// client/tests/test_input.c seals the same body with ipd_seal_datagram and expects these bytes
+    #[test]
+    fn datagram_bytes_match_the_client() {
+        let dg = seal_datagram(&[7u8; 32], 0x0102030405060708, b"\x21hello");
+        let hex: String = dg.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, SEALED_HELLO);
+    }
+    const SEALED_HELLO: &str = "0102030405060708702d9ab17edbc1bc11e548406c00eda02a8bdd33720c";
+
+    #[test]
+    fn datagram_round_trip_and_tampering() {
+        let key = [7u8; 32];
+        let dg = seal_datagram(&key, 42, b"\x21hello");
+        assert_eq!(open_datagram(&key, &dg), Some((42, b"\x21hello".to_vec())));
+        let mut bad = dg.clone();
+        bad[10] ^= 1;
+        assert_eq!(open_datagram(&key, &bad), None);
+        let mut wrong_seq = dg.clone();
+        wrong_seq[7] ^= 1; // the seq is the nonce: a replay under another number fails
+        assert_eq!(open_datagram(&key, &wrong_seq), None);
+        assert_eq!(open_datagram(&[8u8; 32], &dg), None);
+        assert_eq!(open_datagram(&key, &dg[..20]), None);
     }
 }

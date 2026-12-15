@@ -51,6 +51,18 @@ BOOL ipd_open_datagram(const uint8_t key[32], uint8_t *dg, size_t n, uint8_t **b
     return YES;
 }
 
+size_t ipd_seal_datagram(const uint8_t key[32], uint64_t seq, const uint8_t *body, size_t n, uint8_t *out) {
+    uint8_t nonce[24] = {0};
+    for (int i = 0; i < 8; i++) {
+        out[7 - i] = (uint8_t)(seq >> (8 * i)); // BE seq in front
+        nonce[i] = (uint8_t)(seq >> (8 * i));   // LE in the nonce
+    }
+    nonce[8] = 0x75;
+    memmove(out + 8, body, n);
+    crypto_aead_lock(out + 8, out + 8 + n, key, nonce, NULL, 0, out + 8, n);
+    return 8 + n + 16;
+}
+
 static NSString *const kTrustedKey = @"ipd.trustedHosts"; // hex public key → computer name
 
 static NSString *hexString(const uint8_t *b, size_t n) {

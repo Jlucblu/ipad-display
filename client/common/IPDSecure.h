@@ -23,6 +23,9 @@ void ipd_wipe(void *p, size_t n);
 // (u64 BE seq · ciphertext · tag). On success *body points into dg.
 void ipd_udp_key(uint8_t out[32], const uint8_t hostToClientKey[32]);
 BOOL ipd_open_datagram(const uint8_t key[32], uint8_t *dg, size_t n, uint8_t **body, size_t *bodyLen);
+// Seals one datagram the same way (client → host, with the key from the client→host key); out needs
+// n + 24 bytes. Returns its length.
+size_t ipd_seal_datagram(const uint8_t key[32], uint64_t seq, const uint8_t *body, size_t n, uint8_t *out);
 
 // This device's long-term key and the computers it trusts.
 @interface IPDSecure : NSObject

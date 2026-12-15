@@ -1,5 +1,6 @@
 mod conn;
 mod hub;
+mod input;
 mod input_meter;
 mod knock;
 mod platform;

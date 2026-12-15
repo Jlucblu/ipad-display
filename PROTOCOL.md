@@ -12,7 +12,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x02 | FRAME_SHOWN | u32 frame_id — the frame was handed to the display layer |
 | 0x03 | PONG | u64 — echo of the PING value |
 | 0x04 | KEYFRAME_REQ | — (decoder error, a keyframe is needed) |
-| 0x05 | POINTER | u8 action (0 move, 1 down, 2 up) · u8 button (0 left, 1 right, 2 middle) · u16 x · u16 y (0..65535, screen fraction) · *optional: u32 client clock, ms (send time; the host measures how evenly moves arrive)* |
+| 0x05 | POINTER | u8 action (0 move, 1 down, 2 up) · u8 button (0 left, 1 right, 2 middle) · u16 x · u16 y (0..65535, screen fraction) · *optional: u32 client clock, ms (send time; the host measures how evenly moves arrive) · u16 press number (see UDP input)* |
 | 0x06 | SCROLL | i16 dx · i16 dy — content offset as a screen fraction × 32767; dy > 0 moves content down |
 | 0x07 | AUDIO_MODE | u8 where audio plays: 0 computer, 1 iPad |
 | 0x08 | KEY_TEXT | UTF-8 text typed on the iPad (inserted as characters, independent of the keyboard layout) |
@@ -31,6 +31,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x85 | AUDIO_CONFIG | u32 sample rate · u8 channels — sent before the first AUDIO and on change |
 | 0x86 | AUDIO | PCM, signed 16-bit **little-endian**, interleaved (~5 ms per message) |
 | 0x87 | AUDIO_STATE | u8 audio mode now in effect (reply to AUDIO_MODE, and once after HELLO) |
+| 0x8B | INPUT_UDP | — input datagrams from the client arrive (see UDP input); sent once per UDP setup |
 | 0x8A | SLEEP | u8 1 = the computer's screens are asleep (or the computer is going to sleep), 0 = awake. Sent after HELLO and on every change; the client goes dark and lets the iPad lock itself, and its next touch sends WAKE instead of a click |
 
 ## Secure channel (network connections)
@@ -98,6 +99,25 @@ order; a complete keyframe skips older gaps. When the next frame is still missin
 one was shown (400 ms if it is a keyframe), the client drops it together with every frame that depends
 on it, asks for a keyframe (**0x04 KEYFRAME_REQ**) and shows nothing but a keyframe and the frames after
 it. It asks at most every 300 ms, and again only while video arrives with no keyframe on its way.
+
+## UDP input (network sessions)
+
+On TCP one lost segment holds every later message until it is retransmitted (100–500 ms on the iPad's
+Wi-Fi): the cursor stalls, then jumps. So the client also sends datagrams to the port the host's media
+comes from, sealed like media datagrams with `BLAKE2b-256("ipd-udp/1" ‖ client→host key)` and their own
+seq. Bodies:
+
+| kind | Body |
+|---|---|
+| 0x21 input | u16 x · u16 y · u32 client ms · u8 n · n × (u16 press number · u8 action (1 down, 2 up) · u8 button · u16 x · u16 y), the last presses, oldest first |
+| 0x22 shown | u32 frame_id — as FRAME_SHOWN |
+| 0x23 NACK | as the TCP NACK payload |
+
+The host answers the first input datagram with **0x8B INPUT_UDP** over TCP; from then on the client sends
+moves, frame acknowledgements and NACKs only over UDP (before that, and whenever UDP is off, over TCP).
+A position applies only if its datagram is newer than the last applied one. Presses are numbered and go
+over UDP (repeated in later datagrams and twice more within 45 ms) **and** over TCP (POINTER with the
+number): the host applies each number once, from whichever copy arrives first.
 
 Gestures (tap, long press, two fingers) are recognized by the client; the host only receives mouse events,
 so an OS adapter just needs to move the cursor, press buttons and scroll.

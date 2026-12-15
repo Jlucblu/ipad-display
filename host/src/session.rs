@@ -5,6 +5,7 @@ use crate::platform::{
 use crate::protocol::{c2h, h2c, read_msg, AudioMode, Hello, VERSION};
 use crate::hub::{Hub, Link};
 use crate::secure::{Rx, Security, Tx};
+use crate::input::{Cmd, InputMerge};
 use crate::udp::{self, UdpTx};
 
 /// The iPad answered "charge only" to this computer's USB connection, or declined a knock over Wi-Fi.
@@ -238,12 +239,13 @@ impl Stats {
         let en = format!(
             "{link} · {transport} · {fps} fps  {mbps:.1}/{tgt:.0} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
         );
-        let en = match self.input.take() {
+        // the touch-path measurement goes to the host log only: the overlay stays short
+        let log = match self.input.take() {
             Some(i) => format!(
                 "{en}  touch {} moves, gap max {:.0} ms, uplink p95 +{:.0} ms, to capture {:.1} ms",
                 i.moves, i.max_gap_ms, i.uplink_p95_ms, i.to_capture_ms
             ),
-            None => en,
+            None => en.clone(),
         };
         let pong_age_ms = if self.last_pong_us == 0 { 0.0 } else { now_us().saturating_sub(self.last_pong_us) as f64 / 1000.0 };
         let rtt_ms = median_ms(&mut self.rtts);
@@ -252,7 +254,7 @@ impl Stats {
             Window { frames: self.frames, p95_ms: p95, dropped: self.dropped, overflow: self.overflow, acked: self.acked, pong_age_ms, rtt_ms };
         self.overflow = 0;
         self.acked = 0;
-        let s = (en.clone(), if client_ru { ru } else { en });
+        let s = (log, if client_ru { ru } else { en });
         self.latency.clear();
         self.encode.clear();
         self.frames = 0;
@@ -318,6 +320,7 @@ pub fn run(
     let closer = Mutex::new(conn.try_clone_conn()?);
     let peer_addr = conn.peer_addr_conn();
     let mut udp_key: Option<[u8; 32]> = None;
+    let mut up_key: Option<[u8; 32]> = None; // datagrams from the client (input)
     let mut writer = conn;
 
     // Over the network the client opens with the secure handshake; over USB it introduces itself
@@ -344,6 +347,7 @@ pub fn run(
         peer = Some(key);
         device = name.clone();
         udp_key = Some(txc.udp_key());
+        up_key = Some(rxc.udp_key());
         // the iPad's Wi-Fi drops out for seconds at a time; ride that out instead of ending the session
         reader.set_read_timeout_conn(Some(Duration::from_secs(15)))?;
         eprintln!("link: encrypted, device '{name}'");
@@ -429,7 +433,7 @@ pub fn run(
 
     // video and audio over UDP once the client asks for it (network sessions only)
     let udp: Mutex<Option<UdpTx>> = Mutex::new(None);
-    let media = Media { udp: &udp, key: udp_key, peer: peer_addr };
+    let media = Media { udp: &udp, key: udp_key, up_key, peer: peer_addr, input: Mutex::new(InputMerge::default()) };
     let alive = AtomicBool::new(true);
     let left = AtomicBool::new(false);
     let stats = Mutex::new(Stats { link: if link == Link::Usb { "USB" } else { "Wi-Fi" }, ..Default::default() });
@@ -445,11 +449,13 @@ pub fn run(
             alive.store(false, Ordering::SeqCst);
             r
         });
+        let inp = sc.spawn(|| input_loop(&media, stream, &stats, &writer, &alive));
         let res = writer_loop(&writer, rx, sink, stream, &stats, &alive, &params, hello.russian, &udp, wifi_kbps);
         alive.store(false, Ordering::SeqCst);
         writer.lock().unwrap().conn.shutdown_conn();
         let rres = rd.join().unwrap_or_else(|_| bail!("reader thread panicked"));
         let ares = au.join().unwrap_or_else(|_| bail!("audio thread panicked"));
+        let _ = inp.join();
         res.and(rres).and(ares)
     });
     *audio.capture.lock().unwrap() = None; // stop audio first: it unmutes the computer
@@ -486,7 +492,98 @@ pub(crate) fn wall_clock() -> String {
 struct Media<'a> {
     udp: &'a Mutex<Option<UdpTx>>,
     key: Option<[u8; 32]>,
+    /// key of the client's datagrams (None on USB)
+    up_key: Option<[u8; 32]>,
     peer: Option<std::net::SocketAddr>,
+    /// pointer input arriving over UDP and TCP, merged
+    input: Mutex<InputMerge>,
+}
+
+/// Datagrams from the client on the media socket: pointer moves, frame acknowledgements and NACKs. They
+/// ride UDP so that one lost packet does not hold up everything behind it, as it would on TCP.
+fn input_loop(media: &Media, stream: &dyn Stream, stats: &Mutex<Stats>, w: &Mutex<Tx>, alive: &AtomicBool) {
+    let Some(key) = media.up_key else { return };
+    let mut sock: Option<(u64, std::net::UdpSocket)> = None;
+    let mut confirmed = false;
+    let mut buf = [0u8; 2048];
+    let mut cmds = Vec::new();
+    while alive.load(Ordering::SeqCst) {
+        let current = media.udp.lock().unwrap().as_ref().map(|u| u.id);
+        if sock.as_ref().map(|s| s.0) != current {
+            sock = media.udp.lock().unwrap().as_ref().and_then(|u| u.socket().ok().map(|s| (u.id, s)));
+            if let Some((_, s)) = &sock {
+                let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
+            }
+            confirmed = false;
+        }
+        let Some((_, s)) = &sock else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let Ok(n) = s.recv(&mut buf) else { continue }; // timeout, or the port refused for a moment
+        let Some((seq, body)) = crate::secure::open_datagram(&key, &buf[..n]) else { continue };
+        let Some((&kind, p)) = body.split_first() else { continue };
+        match kind {
+            crate::input::KIND_INPUT => {
+                cmds.clear();
+                let sent = media.input.lock().unwrap().datagram(seq, p, &mut cmds);
+                for c in &cmds {
+                    let Cmd::Pointer(a, b, x, y) = *c;
+                    stream.pointer(a, b, x, y);
+                }
+                {
+                    let mut s = stats.lock().unwrap();
+                    if sent.is_some() {
+                        s.input.on_move(now_us(), sent);
+                    }
+                    if cmds.iter().any(|c| matches!(c, Cmd::Pointer(PointerAction::Up, ..))) {
+                        s.input.on_release();
+                    }
+                }
+                if !confirmed {
+                    confirmed = true;
+                    // the client keeps moves on TCP until it hears this
+                    if send(w, h2c::INPUT_UDP, &[]).is_ok() {
+                        eprintln!("input over UDP");
+                    }
+                }
+            }
+            crate::input::KIND_SHOWN => {
+                for id in p.chunks_exact(4) {
+                    frame_shown(stats, u32::from_be_bytes([id[0], id[1], id[2], id[3]]));
+                }
+            }
+            crate::input::KIND_NACK => {
+                let _ = nack(media, p);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The client handed a frame to its display (FRAME_SHOWN over TCP or UDP).
+fn frame_shown(stats: &Mutex<Stats>, id: u32) {
+    let now = now_us();
+    let mut s = stats.lock().unwrap();
+    if let Some(cap) = s.inflight.remove(&id) {
+        s.acked += 1;
+        let one_way = s.rtt_us / 2;
+        s.latency.push(now.saturating_sub(cap).saturating_sub(one_way));
+    }
+}
+
+/// Missing chunks of a frame: u32 frame_id · u16 count · count × u16 index (NACK over TCP or UDP).
+fn nack(media: &Media, p: &[u8]) -> std::io::Result<()> {
+    if p.len() < 6 {
+        return Ok(());
+    }
+    let frame = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
+    let n = u16::from_be_bytes([p[4], p[5]]) as usize;
+    let idx: Vec<u16> = p[6..].chunks_exact(2).take(n).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    if let Some(u) = media.udp.lock().unwrap().as_mut() {
+        u.resend(frame, &idx)?;
+    }
+    Ok(())
 }
 
 /// Sends captured audio as it arrives; the format goes out first and whenever it changes.
@@ -695,16 +792,7 @@ fn reader_loop(
     loop {
         let (ty, p) = r.recv()?;
         match ty {
-            c2h::FRAME_SHOWN if p.len() >= 4 => {
-                let id = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
-                let now = now_us();
-                let mut s = stats.lock().unwrap();
-                if let Some(cap) = s.inflight.remove(&id) {
-                    s.acked += 1;
-                    let one_way = s.rtt_us / 2;
-                    s.latency.push(now.saturating_sub(cap).saturating_sub(one_way));
-                }
-            }
+            c2h::FRAME_SHOWN if p.len() >= 4 => frame_shown(stats, u32::from_be_bytes([p[0], p[1], p[2], p[3]])),
             c2h::PONG if p.len() >= 8 => {
                 let sent = u64::from_be_bytes(p[..8].try_into().unwrap());
                 let mut s = stats.lock().unwrap();
@@ -731,6 +819,11 @@ fn reader_loop(
                 };
                 let x = u16::from_be_bytes([p[2], p[3]]) as f64 / 65535.0;
                 let y = u16::from_be_bytes([p[4], p[5]]) as f64 / 65535.0;
+                // newer clients number presses and send them over UDP too: apply whichever copy came first
+                let number = p.get(10..12).map(|b| u16::from_be_bytes([b[0], b[1]]));
+                if !media.input.lock().unwrap().tcp(action, number) {
+                    continue;
+                }
                 {
                     // optional client clock (ms) after the coordinates, for the touch-path measurement
                     let sent = p.get(6..10).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
@@ -772,14 +865,7 @@ fn reader_loop(
                     eprintln!("no UDP reached the client: media back over TCP");
                 }
             }
-            c2h::NACK if p.len() >= 6 => {
-                let frame = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
-                let n = u16::from_be_bytes([p[4], p[5]]) as usize;
-                let idx: Vec<u16> = p[6..].chunks_exact(2).take(n).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-                if let Some(u) = media.udp.lock().unwrap().as_mut() {
-                    u.resend(frame, &idx)?;
-                }
-            }
+            c2h::NACK if p.len() >= 6 => nack(media, &p)?,
             c2h::LEAVING => {
                 eprintln!("iPad: switching to another computer");
                 left.store(true, Ordering::SeqCst);

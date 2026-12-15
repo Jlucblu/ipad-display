@@ -15,6 +15,8 @@ const KIND_AUDIO: u8 = 3;
 const KIND_PROBE: u8 = 4;
 
 pub struct UdpTx {
+    /// tells this socket apart from the one before it (the input thread follows the current one)
+    pub id: u64,
     sock: UdpSocket,
     key: [u8; 32],
     seq: u64,
@@ -31,7 +33,9 @@ impl UdpTx {
         let bind: SocketAddr = if peer.is_ipv4() { "0.0.0.0:0".parse().unwrap() } else { "[::]:0".parse().unwrap() };
         let sock = UdpSocket::bind(bind)?;
         sock.connect(peer)?;
-        Ok(UdpTx { sock, key, seq: 0, audio_seq: 0, cache: VecDeque::new(), sent_chunks: 0, resent_chunks: 0 })
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(UdpTx { id, sock, key, seq: 0, audio_seq: 0, cache: VecDeque::new(), sent_chunks: 0, resent_chunks: 0 })
     }
 
     fn send_body(&mut self, body: &[u8]) -> io::Result<()> {

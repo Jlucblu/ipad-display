@@ -2,6 +2,7 @@
 #import "IPDAudioPlayer.h"
 #import "IPDSecure.h"
 #import "IPDReassembly.h"
+#import "IPDInput.h"
 #import <CoreMedia/CoreMedia.h>
 #import <QuartzCore/QuartzCore.h>
 #include <sys/socket.h>
@@ -18,7 +19,7 @@ enum {
     C2H_HELLO = 0x01, C2H_FRAME_SHOWN = 0x02, C2H_PONG = 0x03, C2H_KEYFRAME_REQ = 0x04, C2H_POINTER = 0x05, C2H_SCROLL = 0x06, C2H_AUDIO_MODE = 0x07, C2H_KEY_TEXT = 0x08, C2H_KEY = 0x09,
     C2H_SEC_HELLO = 0x10, C2H_SEC_NONCE = 0x11, C2H_SEC_CONFIRM = 0x12, C2H_IDENTITY = 0x13, C2H_BUSY = 0x14, C2H_UDP = 0x15, C2H_UDP_OFF = 0x16, C2H_NACK = 0x17, C2H_LOG = 0x18, C2H_WAKE = 0x19, C2H_LEAVING = 0x1A,
     H2C_CONFIG = 0x81, H2C_FRAME = 0x82, H2C_PING = 0x83, H2C_STATS = 0x84, H2C_AUDIO_CONFIG = 0x85, H2C_AUDIO = 0x86, H2C_AUDIO_STATE = 0x87,
-    H2C_SEC_HELLO = 0x90, H2C_SEC_NONCE = 0x91, H2C_SEC_CONFIRM = 0x92, H2C_IDENTITY = 0x93, H2C_BUSY = 0x88, H2C_UDP_READY = 0x89, H2C_SLEEP = 0x8A,
+    H2C_SEC_HELLO = 0x90, H2C_SEC_NONCE = 0x91, H2C_SEC_CONFIRM = 0x92, H2C_IDENTITY = 0x93, H2C_BUSY = 0x88, H2C_UDP_READY = 0x89, H2C_SLEEP = 0x8A, H2C_INPUT_UDP = 0x8B,
 };
 
 static double nowSec(void) { return CACurrentMediaTime(); }
@@ -86,6 +87,18 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     volatile double _udpRetryAt; // fell back to TCP: offer UDP again at this time (0 = no retry pending)
     uint8_t _udpKey[32];
     dispatch_semaphore_t _udpDone;
+    // input over UDP: datagrams to the host's media port, learnt from its first datagram. Moves,
+    // frame acknowledgements and NACKs leave TCP once the host confirms (one lost TCP segment would
+    // hold up all of them behind it for a retransmission).
+    pthread_mutex_t _upLock;
+    int _udpFd;                       // under _upLock: the media socket, -1 without one
+    struct sockaddr_storage _udpHost; // set before _udpHostKnown
+    volatile BOOL _udpHostKnown;
+    volatile BOOL _udpInput;          // the host confirmed that it gets them
+    uint8_t _upKey[32];               // under _upLock
+    uint64_t _upSeq;                  // under _upLock
+    IPDPresses _presses;              // under _upLock
+    uint16_t _lastX, _lastY;          // under _upLock: the latest pointer position
     NSMutableArray<NSString *> *_pendingLog; // @synchronized(self)
 }
 
@@ -99,6 +112,8 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
         _maxFps = 60;
         pthread_mutex_init(&_lock, NULL);
         pthread_mutex_init(&_keyLock, NULL);
+        pthread_mutex_init(&_upLock, NULL);
+        _udpFd = -1;
         pthread_cond_init(&_cond, NULL);
         _audio = [IPDAudioPlayer new];
     }
@@ -187,14 +202,57 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     for (NSString *l in lines) [self sendLogLine:[@"(earlier) " stringByAppendingString:l]];
 }
 
+// One datagram to the host; NO when UDP is not up (USB, before the host's first datagram, fallback).
+- (BOOL)sendUp:(const uint8_t *)body length:(size_t)n {
+    if (!_udpMedia || !_udpHostKnown || n > 128) return NO;
+    uint8_t dg[8 + 128 + 16];
+    pthread_mutex_lock(&_upLock);
+    BOOL ok = NO;
+    if (_udpFd >= 0) {
+        size_t len = ipd_seal_datagram(_upKey, _upSeq++, body, n, dg);
+        ok = sendto(_udpFd, dg, len, 0, (const struct sockaddr *)&_udpHost, _udpHost.ss_len) == (ssize_t)len;
+    }
+    pthread_mutex_unlock(&_upLock);
+    return ok;
+}
+
+static uint32_t clientMs(void) { return (uint32_t)(uint64_t)(nowSec() * 1000.0); } // send time, for the host's meter
+
 - (void)sendPointer:(IPDPointerAction)action button:(IPDMouseButton)button x:(float)x y:(float)y {
-    uint8_t p[10];
-    p[0] = (uint8_t)action;
-    p[1] = (uint8_t)button;
-    wr16(p + 2, (uint16_t)(fminf(fmaxf(x, 0), 1) * 65535.0f));
-    wr16(p + 4, (uint16_t)(fminf(fmaxf(y, 0), 1) * 65535.0f));
-    wr32(p + 6, (uint32_t)(uint64_t)(nowSec() * 1000.0)); // send time: the host measures the uplink
-    [self send:C2H_POINTER payload:p length:10];
+    uint16_t ux = (uint16_t)(fminf(fmaxf(x, 0), 1) * 65535.0f), uy = (uint16_t)(fminf(fmaxf(y, 0), 1) * 65535.0f);
+    uint32_t ms = clientMs();
+    uint8_t body[IPD_INPUT_BODY_MAX];
+    pthread_mutex_lock(&_upLock);
+    uint16_t number = action == IPDPointerMove ? 0 : ipd_presses_add(&_presses, action == IPDPointerDown ? 1 : 2, button, ux, uy);
+    _lastX = ux; _lastY = uy;
+    size_t bn = ipd_input_body(&_presses, ux, uy, ms, body);
+    pthread_mutex_unlock(&_upLock);
+    BOOL up = [self sendUp:body length:bn];
+    // presses always go over TCP as well (numbered: the host applies whichever copy comes first);
+    // moves only until the host confirms that UDP input reaches it
+    if (action != IPDPointerMove || !(up && _udpInput)) {
+        uint8_t p[12];
+        p[0] = (uint8_t)action;
+        p[1] = (uint8_t)button;
+        wr16(p + 2, ux);
+        wr16(p + 4, uy);
+        wr32(p + 6, ms);
+        wr16(p + 10, number);
+        [self send:C2H_POINTER payload:p length:12];
+    }
+    if (up && action != IPDPointerMove) {
+        // later datagrams repeat the press, but the finger may rest for a while: repeat it soon
+        for (int i = 0; i < 2; i++)
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (i ? 45 : 15) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self repeatInput]; });
+    }
+}
+
+- (void)repeatInput {
+    uint8_t body[IPD_INPUT_BODY_MAX];
+    pthread_mutex_lock(&_upLock);
+    size_t bn = ipd_input_body(&_presses, _lastX, _lastY, clientMs(), body);
+    pthread_mutex_unlock(&_upLock);
+    [self sendUp:body length:bn];
 }
 
 - (void)sendScrollX:(float)dx y:(float)dy {
@@ -750,6 +808,7 @@ static BOOL isLoopbackPeer(int fd) {
                         });
                     }
                     break;
+                case H2C_INPUT_UDP: _udpInput = _udpMedia && _udpHostKnown; break;
                 case H2C_SLEEP:
                     if (plen >= 1) {
                         BOOL asleep = pl[0] != 0;
@@ -812,6 +871,18 @@ static void udpLog(void *ctx, const char *message) {
     uint16_t port = ntohs(local.ss_family == AF_INET6 ? ((struct sockaddr_in6 *)&local)->sin6_port : ((struct sockaddr_in *)&local)->sin_port);
 
     ipd_udp_key(_udpKey, _rx.key);
+    pthread_mutex_lock(&_lock);
+    uint8_t txKey[32];
+    memcpy(txKey, _tx.key, 32);
+    pthread_mutex_unlock(&_lock);
+    pthread_mutex_lock(&_upLock);
+    ipd_udp_key(_upKey, txKey);
+    ipd_wipe(txKey, 32);
+    _upSeq = 0;
+    _udpFd = fd;
+    pthread_mutex_unlock(&_upLock);
+    _udpHostKnown = NO;
+    _udpInput = NO;
     _udpStop = NO;
     _udpReadyAt = 0;
     _udpMedia = YES; // from now on the TCP reader ignores video
@@ -841,7 +912,10 @@ static void udpLog(void *ctx, const char *message) {
     wr32(p, frameId);
     wr16(p + 4, n);
     for (uint16_t i = 0; i < n; i++) wr16(p + 6 + 2 * i, missing[i]);
-    [self send:C2H_NACK payload:p length:6 + 2 * n];
+    uint8_t up[1 + sizeof p];
+    up[0] = IPD_UP_NACK;
+    memcpy(up + 1, p, 6 + 2 * n);
+    if (!(_udpInput && [self sendUp:up length:7 + 2 * n])) [self send:C2H_NACK payload:p length:6 + 2 * n];
 }
 
 - (void)streamLost {
@@ -879,11 +953,18 @@ static void udpLog(void *ctx, const char *message) {
     uint32_t lastAudio = 0;
 
     while (!_udpStop) {
-        ssize_t n = recv(fd, dg, sizeof dg, 0);
+        struct sockaddr_storage from;
+        socklen_t fromLen = sizeof from;
+        ssize_t n = recvfrom(fd, dg, sizeof dg, 0, (struct sockaddr *)&from, &fromLen);
         double t = nowSec();
         uint8_t *b; size_t bl;
         if (n > 0 && ipd_open_datagram(key, dg, (size_t)n, &b, &bl)) {
             anything = YES;
+            if (!_udpHostKnown) { // where input goes: the port the host's media comes from
+                memcpy(&_udpHost, &from, sizeof from);
+                _udpHost.ss_len = (uint8_t)fromLen;
+                _udpHostKnown = YES;
+            }
             if (bl > 5 && b[0] == 3) { // audio: play in order, skip duplicates and late ones
                 uint32_t seq = rd32(b + 1);
                 if (!haveAudio || (int32_t)(seq - lastAudio) > 0) {
@@ -913,6 +994,12 @@ static void udpLog(void *ctx, const char *message) {
     }
     ipd_reasm_free(reasm);
     ipd_wipe(key, 32);
+    _udpInput = NO; // moves, acknowledgements and NACKs back to TCP
+    _udpHostKnown = NO;
+    pthread_mutex_lock(&_upLock);
+    _udpFd = -1;
+    ipd_wipe(_upKey, 32);
+    pthread_mutex_unlock(&_upLock);
     close(fd);
     dispatch_semaphore_signal(_udpDone);
 }
@@ -972,6 +1059,7 @@ static void udpLog(void *ctx, const char *message) {
     uint8_t ack[4];
     wr32(ack, frameId);
     if (!_firstShown) { _firstShown = YES; NSLog(@"ipd: first frame shown"); }
-    [self send:C2H_FRAME_SHOWN payload:ack length:4];
+    uint8_t up[5] = {IPD_UP_SHOWN, ack[0], ack[1], ack[2], ack[3]};
+    if (!(_udpInput && [self sendUp:up length:5])) [self send:C2H_FRAME_SHOWN payload:ack length:4];
 }
 @end
