@@ -294,6 +294,11 @@
        1–3: they may change the picture a lot.
     7. *Each loss costs a whole keyframe* (a burst that causes more loss) — intra-refresh / slices, see 10.3.
 
+12. **Sound switch in the desktop app.** Where the sound plays (iPad / computer) can only be changed on
+    the iPad today (C2H AUDIO_MODE). Add it to the host's menu (macOS menu bar; Linux and Windows when they
+    get one) for the running session: the host applies the mode and tells the iPad, so both show the same
+    state (needs an H2C message or an echo of AUDIO_MODE — see PROTOCOL.md).
+
 ## Known issues
 - Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays
   to capture" and does not list the virtual display while asleep; the restart gave up after 3 s. It now
