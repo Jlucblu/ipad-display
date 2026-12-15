@@ -19,7 +19,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x18 | LOG | UTF-8 line from the client (diagnostics; the host prints it as "iPad: …") |
 | 0x1A | LEAVING | — the user picked another computer; this session is about to end. A host on the cable then leaves the iPad alone until it is plugged in again |
 | 0x19 | WAKE | — wake the computer's sleeping screens (a touch on the dark iPad) |
-| 0x09 | KEY | u16 USB HID usage (page 7: letters, Enter, Esc, arrows, F-keys…) · u8 modifiers (bit 0 Ctrl, 1 Shift, 2 Alt/Option, 3 Cmd/Win) — a press (down + up) |
+| 0x09 | KEY | u16 USB HID usage (page 7: letters, Enter, Esc, arrows, F-keys…) · u8 modifiers (bit 0 Ctrl, 1 Shift, 2 Alt/Option, 3 Cmd/Win; by position, mapped by the host to its own keys: bit 4 the key next to Ctrl — Win/Super on a PC, ⌥ on a Mac; bit 5 the one after — Alt on a PC, ⌘ on a Mac) — a press (down + up) |
 
 ## Host → client
 | Type | Name | Payload |

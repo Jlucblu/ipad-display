@@ -1,6 +1,9 @@
 #import "IPDKeyboard.h"
 
-enum { MOD_CTRL = 1, MOD_SHIFT = 2, MOD_ALT = 4, MOD_CMD = 8 };
+enum { MOD_CTRL = 1, MOD_SHIFT = 2, MOD_ALT = 4, MOD_CMD = 8,
+       // by position, so one bar fits every computer: the host turns them into its own keys
+       MOD_KEY2 = 16,  // next to Ctrl: Win/Super on Windows and Linux, ⌥ Option on a Mac
+       MOD_KEY3 = 32 }; // the one after: Alt on Windows and Linux, ⌘ Command on a Mac
 enum {
     HID_ENTER = 0x28, HID_ESC = 0x29, HID_BACKSPACE = 0x2A, HID_TAB = 0x2B, HID_SPACE = 0x2C,
     HID_RIGHT = 0x4F, HID_LEFT = 0x50, HID_DOWN = 0x51, HID_UP = 0x52,
@@ -37,7 +40,7 @@ static uint16_t hidForChar(unichar c, uint8_t *shift) {
     __weak IPDClient *_client;
     uint8_t _mods; // one-shot modifiers from the bar
     UIToolbar *_bar;
-    NSMutableDictionary<NSNumber *, UIBarButtonItem *> *_modButtons;
+    NSMutableDictionary<NSNumber *, UIButton *> *_modButtons;
 }
 
 - (instancetype)initWithClient:(IPDClient *)client {
@@ -53,21 +56,41 @@ static uint16_t hidForChar(unichar c, uint8_t *shift) {
     return self;
 }
 
-- (UIBarButtonItem *)item:(NSString *)title tag:(NSInteger)tag {
-    UIBarButtonItem *b = [[UIBarButtonItem alloc] initWithTitle:title style:UIBarButtonItemStylePlain target:self action:@selector(tapped:)];
+// A bar key: a framed button, so keys are easy to tell apart and to hit.
+- (UIBarButtonItem *)key:(NSString *)title tag:(NSInteger)tag width:(CGFloat)w {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:19];
+    b.frame = CGRectMake(0, 0, w, 38);
+    b.layer.borderWidth = 1;
+    b.layer.cornerRadius = 7;
+    b.layer.borderColor = [UIColor colorWithWhite:0.55 alpha:1].CGColor;
     b.tag = tag;
-    [b setTitleTextAttributes:@{NSFontAttributeName: [UIFont systemFontOfSize:20]} forState:UIControlStateNormal];
-    return b;
+    [b addTarget:self action:@selector(tapped:) forControlEvents:UIControlEventTouchUpInside];
+    return [[UIBarButtonItem alloc] initWithCustomView:b];
+}
+
+- (UIBarButtonItem *)gap:(CGFloat)w {
+    UIBarButtonItem *g = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFixedSpace target:nil action:nil];
+    g.width = w;
+    return g;
 }
 
 - (void)buildBar {
-    _bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 100, 48)];
+    _bar = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 100, 52)];
     UIBarButtonItem *flex = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil];
-    UIBarButtonItem *ctrl = [self item:@"ctrl" tag:1000 + MOD_CTRL], *alt = [self item:@"⌥" tag:1000 + MOD_ALT], *cmd = [self item:@"⌘" tag:1000 + MOD_CMD];
-    _modButtons[@(MOD_CTRL)] = ctrl; _modButtons[@(MOD_ALT)] = alt; _modButtons[@(MOD_CMD)] = cmd;
-    _bar.items = @[[self item:@"esc" tag:HID_ESC], [self item:@"tab" tag:HID_TAB], ctrl, alt, cmd, flex,
-                   [self item:@"←" tag:HID_LEFT], [self item:@"↑" tag:HID_UP], [self item:@"↓" tag:HID_DOWN], [self item:@"→" tag:HID_RIGHT],
-                   flex, [self item:@"⌨︎ ✕" tag:-1]];
+    UIBarButtonItem *ctrl = [self key:@"ctrl" tag:1000 + MOD_CTRL width:62];
+    UIBarButtonItem *key2 = [self key:@"⊞ (⌥)" tag:1000 + MOD_KEY2 width:80];
+    UIBarButtonItem *key3 = [self key:@"alt (⌘)" tag:1000 + MOD_KEY3 width:88];
+    _modButtons[@(MOD_CTRL)] = (UIButton *)ctrl.customView;
+    _modButtons[@(MOD_KEY2)] = (UIButton *)key2.customView;
+    _modButtons[@(MOD_KEY3)] = (UIButton *)key3.customView;
+    CGFloat g = 10; // between keys of a group: a finger that slips lands on nothing
+    _bar.items = @[[self key:@"esc" tag:HID_ESC width:58], [self gap:g], [self key:@"tab" tag:HID_TAB width:58], [self gap:24],
+                   ctrl, [self gap:g], key2, [self gap:g], key3, flex,
+                   [self key:@"←" tag:HID_LEFT width:56], [self gap:g], [self key:@"↑" tag:HID_UP width:56], [self gap:g],
+                   [self key:@"↓" tag:HID_DOWN width:56], [self gap:g], [self key:@"→" tag:HID_RIGHT width:56],
+                   flex, [self key:@"⌨︎ ✕" tag:-1 width:70]];
 }
 
 - (UIView *)inputAccessoryView { return _bar; }
@@ -76,7 +99,7 @@ static uint16_t hidForChar(unichar c, uint8_t *shift) {
 - (void)show { [self becomeFirstResponder]; }
 - (void)hide { [self resignFirstResponder]; }
 
-- (void)tapped:(UIBarButtonItem *)b {
+- (void)tapped:(UIButton *)b {
     if (b.tag == -1) { [self hide]; return; }
     if (b.tag >= 1000) { // modifier: toggles, applies to the next key
         _mods ^= (uint8_t)(b.tag - 1000);
@@ -87,8 +110,10 @@ static uint16_t hidForChar(unichar c, uint8_t *shift) {
 }
 
 - (void)refreshMods {
-    [_modButtons enumerateKeysAndObjectsUsingBlock:^(NSNumber *m, UIBarButtonItem *b, BOOL *stop) {
-        b.tintColor = (self->_mods & m.intValue) ? UIColor.orangeColor : nil;
+    [_modButtons enumerateKeysAndObjectsUsingBlock:^(NSNumber *m, UIButton *b, BOOL *stop) {
+        BOOL on = (self->_mods & m.intValue) != 0;
+        b.backgroundColor = on ? UIColor.orangeColor : nil;
+        b.tintColor = on ? UIColor.whiteColor : nil;
     }];
 }
 

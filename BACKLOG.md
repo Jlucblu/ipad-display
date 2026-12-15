@@ -3,6 +3,10 @@
 ## Done
 
 ### 2026-12-15
+- **Keyboard bar for every computer:** framed keys with gaps between them (arrows were easy to miss);
+  modifiers by position — ctrl, ⊞ (⌥), alt (⌘) — sent as "second / third key" and turned into the host's
+  own keys (Win/Super and Alt on Windows and Linux, ⌥ and ⌘ on a Mac). Shortcuts follow the key position:
+  copy is alt (⌘)+C on a Mac, ctrl+C on a PC. Tested on the Mac.
 - **Linux: NVENC on NVIDIA** — capture + encode 12–14 ms → 6.7 ms (p95 7.4–9 ms), measured with
   `ipd-probe` over loopback at 60 fps. The Radeon 680M's VA-API encoder alone took ~9 ms a frame at
   1664×1248; NVENC takes ~2.5 ms. The frame goes `glupload → glcolorconvert → glcolorscale` (OpenGL on

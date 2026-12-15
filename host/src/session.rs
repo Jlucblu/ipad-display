@@ -566,6 +566,21 @@ fn writer_loop(
     Ok(())
 }
 
+/// The iPad's bar sends two modifiers by their place on the keyboard (bit 4: the key next to Ctrl, bit 5:
+/// the one after), so one bar fits every computer; this turns them into this system's keys
+/// (bit 2 Alt/Option, bit 3 Cmd/Win/Super): a Mac's ⌥ and ⌘, a PC's Win/Super and Alt.
+fn positional_mods(m: u8) -> u8 {
+    let (second, third) = if cfg!(target_os = "macos") { (4, 8) } else { (8, 4) };
+    let mut out = m & 0x0f;
+    if m & 0x10 != 0 {
+        out |= second;
+    }
+    if m & 0x20 != 0 {
+        out |= third;
+    }
+    out
+}
+
 fn reader_loop(
     r: &mut Rx,
     stream: &dyn Stream,
@@ -666,7 +681,7 @@ fn reader_loop(
                 }
             }
             c2h::KEY if p.len() >= 3 => {
-                let (hid, mods) = (u16::from_be_bytes([p[0], p[1]]), p[2]);
+                let (hid, mods) = (u16::from_be_bytes([p[0], p[1]]), positional_mods(p[2]));
                 if mods != 0 {
                     eprintln!("key: hid 0x{hid:02x} with {}{}{}{}", if mods & 1 != 0 { "ctrl " } else { "" },
                         if mods & 2 != 0 { "shift " } else { "" }, if mods & 4 != 0 { "alt " } else { "" },
@@ -691,6 +706,14 @@ mod tests {
 
     fn w(frames: u32, p95_ms: f64, dropped: u32) -> Window {
         Window { frames, p95_ms, dropped, acked: frames, pong_age_ms: 100.0 }
+    }
+
+    #[test]
+    fn positional_modifiers() {
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(positional_mods(1 | 0x10), if mac { 1 | 4 } else { 1 | 8 }); // ctrl + ⊞/⌥
+        assert_eq!(positional_mods(0x20), if mac { 8 } else { 4 }); // ⌘ / Alt
+        assert_eq!(positional_mods(8), 8); // older clients: unchanged
     }
 
     #[test]
