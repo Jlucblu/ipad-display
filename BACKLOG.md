@@ -21,7 +21,9 @@
   the lid state comes from logind. Tested: the iPad went dark with the laptop and a touch woke its screens.
 - **Linux: a locked screen no longer ends sessions in a loop.** GNOME refuses new screencast sessions while
   locked ("Session creation inhibited"); the session now keeps the link, tells the iPad to go dark and
-  retries every second until the screen is unlocked. Not tested on the device yet.
+  retries every second until the screen is unlocked. When GNOME closes the session on lock, the host
+  first tells the iPad to go dark, then ends it (the iPad used to flash its picker). Tested over USB and
+  Wi-Fi: the iPad goes dark at once and the picture returns after unlocking.
 - **One host per user session** (lock file in `$XDG_RUNTIME_DIR`). Two hosts at once meant two virtual
   displays: on a laptop whose panel runs on NVIDIA, a second 2560×1920 display appearing while the first
   went away ran out of video memory and crashed GNOME Shell (seen once, with a test host knocking beside

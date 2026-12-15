@@ -219,6 +219,9 @@ pub fn create_display(o: &DisplayOptions) -> Result<Box<dyn Display>> {
                 // (dead already set: we closed it ourselves)
                 if !dead.swap(true, Ordering::SeqCst) {
                     eprintln!("Mutter closed the remote-desktop session (screen locked?)");
+                    // the screen is locking: the iPad goes dark now, before its session ends (the
+                    // power poll confirms it within 0.5 s); otherwise it flashes its picker first
+                    SCREENS_ASLEEP.store(true, Ordering::SeqCst);
                 }
             }
         })?;
@@ -529,9 +532,15 @@ fn pull_video(capture: &Capture, sink: &Sink, stop: &AtomicBool, dead: &AtomicBo
     let mut last_err = Instant::now() - Duration::from_secs(10);
     let mut force_key = false;
     let mut failing_since: Option<Instant> = None;
+    let mut detached = false;
     while !stop.load(Ordering::SeqCst) {
         if dead.load(Ordering::SeqCst) {
-            // end the session (its frame queue closes) so the iPad reconnects to a new display
+            // end the session (its frame queue closes) so the iPad reconnects to a new display; a
+            // moment first, so the session can tell the iPad the screen sleeps (it checks every 100 ms)
+            if !detached {
+                detached = true;
+                std::thread::sleep(Duration::from_millis(300));
+            }
             sink.detach();
             std::thread::sleep(Duration::from_millis(100));
             continue;
