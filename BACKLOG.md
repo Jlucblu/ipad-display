@@ -258,6 +258,10 @@
        +227 ms at the 90th percentile) while the Mac needed 9 ms from a move to a frame showing it. Moves,
        frame acknowledgements and NACKs now go over UDP; presses over both, numbered (PROTOCOL.md, UDP input).
        The touch measurement stays in the host log ("touch … moves, gap max …").
+       After the move (22:19–22:21) moves still arrived in bunches ~100 ms apart (uplink p95 +76 ms). Not
+       ours: plain ping from the Mac to the **router** showed the same 40–90 ms spikes every ~0.5 s (to the
+       iPad 40–145 ms) with awdl0 active — the Mac's own radio leaves the channel. See 11 (AWDL, by decision
+       left alone); a Mac on Ethernet, or USB, avoids it.
     5. *A6X decoder limit (H.264 level 4.2)*: not latency, but sharpness — 1664×1248 stretched to 2048×1536.
 
 11. **Wi-Fi drop-outs and stalls: shorten them, do not fight them** (logs 2026-12-15 04:45–07:07).
