@@ -4,8 +4,10 @@
 @interface IPDHostPicker : UIView
 @property (nonatomic, copy) void (^onConnect)(NSString *host, uint16_t port, NSString *name, BOOL byUser);
 @property (nonatomic, copy) void (^onDisconnect)(void);
-@property (nonatomic, copy) void (^onKeyboard)(void);
-@property (nonatomic) BOOL connected;           // adds a "Disconnect" row
+@property (nonatomic, copy) void (^onKeyboard)(void);   // the keyboard icon (top right, while connected)
+@property (nonatomic, copy) void (^onStats)(BOOL shown); // the statistics icon (top right) was toggled
+@property (nonatomic) BOOL statsShown;                  // the statistics icon is lit
+@property (nonatomic) BOOL connected;           // adds a "Disconnect" row and the keyboard icon
 @property (nonatomic, copy) NSString *connectedName; // the computer of the running session: marked "Connected"
 @property (nonatomic, copy) NSString *message;  // status line under the title
 @property (nonatomic, copy) NSString *autoConnectName; // connect to this computer as soon as it appears

@@ -3,6 +3,9 @@
 #import "IPDTouchMouse.h"
 #import "IPDHostPicker.h"
 #import "IPDKeyboard.h"
+#import "IPDIcons.h"
+
+static NSString *const kStatsHiddenKey = @"statsHidden";
 #import "IPDSecure.h"
 
 static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the last Wi-Fi computer
@@ -27,6 +30,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     NSTimer *_retry;
     NSDate *_lastAutoAttempt;
     UILabel *_stats;
+    NSString *_statsText;   // the host's last statistics line
+    BOOL _statsHidden;      // the user turned the overlay off (remembered)
     IPDTouchMouse *_mouse;
     UILabel *_toast;
     uint8_t _audioMode;
@@ -58,7 +63,14 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     _stats.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
     _stats.font = [UIFont monospacedDigitSystemFontOfSize:12 weight:UIFontWeightRegular];
     _stats.userInteractionEnabled = NO;
+    _statsHidden = [NSUserDefaults.standardUserDefaults boolForKey:kStatsHiddenKey];
+    _stats.hidden = _statsHidden;
     [self.view addSubview:_stats];
+    // the charging icon in the overlay follows the iPad's own battery state, not the cable: a computer's
+    // port does not always charge it
+    UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(showStats) name:UIDeviceBatteryStateDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(showStats) name:UIDeviceBatteryLevelDidChangeNotification object:nil];
 
     CGSize px = UIScreen.mainScreen.nativeBounds.size;
     _client = [[IPDClient alloc] initWithLayer:(AVSampleBufferDisplayLayer *)self.view.layer port:IPD_DEFAULT_PORT loopbackOnly:NO];
@@ -79,6 +91,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     _picker.onConnect = ^(NSString *host, uint16_t port, NSString *name, BOOL byUser) { [weakSelf connectTo:host port:port name:name byUser:byUser]; };
     _picker.onDisconnect = ^{ [weakSelf disconnect]; };
     _picker.onKeyboard = ^{ [weakSelf showKeyboard]; };
+    _picker.statsShown = !_statsHidden;
+    _picker.onStats = ^(BOOL shown) { [weakSelf setStatsShown:shown]; };
     _keyboard = [[IPDKeyboard alloc] initWithClient:_client];
     [self.view addSubview:_keyboard];
     [self.view addSubview:_picker];
@@ -345,7 +359,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
     _picker.center = CGPointMake(b.width / 2, b.height / 2);
     (void)p;
     [_stats sizeToFit];
-    _stats.frame = CGRectMake(0, 0, _stats.frame.size.width + 8, _stats.text.length ? _stats.frame.size.height + 4 : 0);
+    _stats.frame = CGRectMake(0, 0, _stats.frame.size.width + 4, _stats.attributedText.length ? _stats.frame.size.height + 4 : 0);
 }
 
 // Like the Mac trackpad: swipe left/right switches desktops and full-screen apps, up opens Mission
@@ -422,7 +436,39 @@ static const NSTimeInterval kBackgroundGrace = 30;
 }
 
 - (void)ipdClientStats:(NSString *)stats {
-    _stats.text = stats.length ? [@" " stringByAppendingString:stats] : nil;
+    _statsText = stats.length ? stats : nil;
+    [self showStats];
+}
+
+- (void)setStatsShown:(BOOL)shown {
+    _statsHidden = !shown;
+    [NSUserDefaults.standardUserDefaults setBool:_statsHidden forKey:kStatsHiddenKey];
+    _stats.hidden = _statsHidden;
+}
+
+// The host's line, then the battery: a bolt while the iPad charges, otherwise its level.
+- (void)showStats {
+    if (!_statsText) {
+        _stats.attributedText = nil;
+        [self.view setNeedsLayout];
+        return;
+    }
+    UIDevice *d = UIDevice.currentDevice;
+    BOOL charging = d.batteryState == UIDeviceBatteryStateCharging;
+    double level = d.batteryState == UIDeviceBatteryStateUnknown ? -1 : d.batteryLevel;
+    const CGFloat w = 22, h = 11;
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(w, h), NO, 0);
+    ipd_icon_battery(UIGraphicsGetCurrentContext(), w, h, _stats.textColor.CGColor, level, charging);
+    UIImage *battery = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    NSTextAttachment *att = [NSTextAttachment new];
+    att.image = battery;
+    att.bounds = CGRectMake(0, (_stats.font.capHeight - h) / 2, w, h); // centred on the digits
+    NSMutableAttributedString *s = [[NSMutableAttributedString alloc] initWithString:[NSString stringWithFormat:@" %@  ", _statsText]
+        attributes:@{NSFontAttributeName: _stats.font, NSForegroundColorAttributeName: _stats.textColor}];
+    [s appendAttributedString:[NSAttributedString attributedStringWithAttachment:att]];
+    [s appendAttributedString:[[NSAttributedString alloc] initWithString:@" " attributes:@{NSFontAttributeName: _stats.font}]];
+    _stats.attributedText = s;
     [self.view setNeedsLayout];
 }
 

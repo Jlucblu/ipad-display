@@ -20,9 +20,9 @@ $(ICON_STAMP): ios/icon/make_icon.swift
 	xcrun swift ios/icon/make_icon.swift $(APP)
 	@touch $@
 
-$(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h ios/IPDHostPicker.m ios/IPDHostPicker.h ios/IPDKeyboard.m ios/IPDKeyboard.h $(DEPS)
+$(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h ios/IPDHostPicker.m ios/IPDHostPicker.h ios/IPDKeyboard.m ios/IPDKeyboard.h ios/IPDIcons.c ios/IPDIcons.h $(DEPS)
 	@mkdir -p $(APP)
-	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m ios/IPDHostPicker.m ios/IPDKeyboard.m common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c $(MONO)/monocypher.c -o $@ \
+	$(CC) -target armv7s-apple-ios10.0 -isysroot $(SDK_IOS) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m ios/IPDHostPicker.m ios/IPDKeyboard.m ios/IPDIcons.c common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c $(MONO)/monocypher.c -o $@ \
 		-framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework CoreGraphics -framework AudioToolbox
 
 $(APP)/Info.plist: ios/Info.plist
@@ -52,6 +52,12 @@ install-ssh: $(BUILD)/IPadDisplay.ipa
 	scp -O $(SSH_OPTS) -P $(IPAD_PORT) $< $(IPAD_SSH):/var/mobile/Downloads/IPadDisplay.ipa
 	ssh $(SSH_OPTS) -p $(IPAD_PORT) $(IPAD_SSH) appinst /var/mobile/Downloads/IPadDisplay.ipa
 
+# --- the client's icons rendered on the Mac, to look at them: build/icons.png ---
+icons-preview: ios/IPDIcons.c ios/IPDIcons.h tests/icons_preview.c
+	@mkdir -p $(BUILD)
+	xcrun clang -std=c11 -Wall -Wextra -Iios tests/icons_preview.c ios/IPDIcons.c -framework CoreGraphics -framework ImageIO -framework CoreFoundation -o $(BUILD)/icons_preview
+	$(BUILD)/icons_preview $(BUILD)/icons.png
+
 # --- test receiver for the Mac ---
 viewer: $(BUILD)/ipd-viewer
 
@@ -73,4 +79,4 @@ $(BUILD)/test_reassembly: tests/test_reassembly.c common/IPDReassembly.c common/
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all ios viewer clean install-ssh test
+.PHONY: all ios viewer clean install-ssh test icons-preview

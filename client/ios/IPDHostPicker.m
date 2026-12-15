@@ -1,11 +1,22 @@
 #import "IPDHostPicker.h"
 #import "IPDSecure.h"
+#import "IPDIcons.h"
+
+// An icon drawn by one of the IPDIcons functions, as a UIImage of s × s points.
+static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
+    UIGraphicsBeginImageContextWithOptions(CGSizeMake(s, s), NO, 0);
+    draw(UIGraphicsGetCurrentContext());
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
 
 @interface IPDHostPicker () <UITableViewDataSource, UITableViewDelegate, NSNetServiceBrowserDelegate, NSNetServiceDelegate>
 @end
 
 @implementation IPDHostPicker {
     UILabel *_title, *_message, *_hint;
+    UIButton *_keyboardButton, *_statsButton;
     UITableView *_table;
     NSNetServiceBrowser *_browser;
     NSMutableArray<NSNetService *> *_services;
@@ -24,6 +35,24 @@
         _title.textColor = UIColor.whiteColor;
         _title.font = [UIFont systemFontOfSize:24 weight:UIFontWeightSemibold];
         [self addSubview:_title];
+
+        // top right: keyboard (while connected) and the statistics overlay on / off
+        const CGFloat s = 28;
+        UIImage *kb = iconImage(s, ^(CGContextRef c) { ipd_icon_keyboard(c, s, UIColor.whiteColor.CGColor); });
+        _keyboardButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_keyboardButton setImage:kb forState:UIControlStateNormal];
+        _keyboardButton.accessibilityLabel = NSLocalizedString(@"Keyboard", nil);
+        [_keyboardButton addTarget:self action:@selector(keyboardTapped) forControlEvents:UIControlEventTouchUpInside];
+        _keyboardButton.hidden = YES;
+        [self addSubview:_keyboardButton];
+        UIImage *on = iconImage(s, ^(CGContextRef c) { ipd_icon_stats(c, s, UIColor.whiteColor.CGColor); });
+        UIImage *off = iconImage(s, ^(CGContextRef c) { ipd_icon_stats(c, s, [UIColor colorWithWhite:1 alpha:0.35].CGColor); });
+        _statsButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_statsButton setImage:off forState:UIControlStateNormal];
+        [_statsButton setImage:on forState:UIControlStateSelected];
+        _statsButton.accessibilityLabel = NSLocalizedString(@"Statistics", nil);
+        [_statsButton addTarget:self action:@selector(statsTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_statsButton];
 
         _message = [UILabel new];
         _message.textColor = UIColor.lightGrayColor;
@@ -51,7 +80,10 @@
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height, m = 24;
-    _title.frame = CGRectMake(m, 20, w - 2 * m, 30);
+    const CGFloat b = 44; // touch area of the icons, right-aligned with the title row
+    _statsButton.frame = CGRectMake(w - m - b + 8, 13, b, b);
+    _keyboardButton.frame = CGRectMake(w - m - 2 * b, 13, b, b);
+    _title.frame = CGRectMake(m, 20, w - 2 * m - 2 * b, 30);
     _message.frame = CGRectMake(m, 54, w - 2 * m, 40);
     _hint.frame = CGRectMake(m, h - 36, w - 2 * m, 20);
     _table.frame = CGRectMake(0, 100, w, h - 100 - 44);
@@ -62,8 +94,23 @@
 }
 - (NSString *)message { return _message.text; }
 
+- (void)setStatsShown:(BOOL)shown {
+    _statsShown = shown;
+    _statsButton.selected = shown;
+}
+
+- (void)statsTapped {
+    self.statsShown = !self.statsShown;
+    if (self.onStats) self.onStats(self.statsShown);
+}
+
+- (void)keyboardTapped {
+    if (self.onKeyboard) self.onKeyboard();
+}
+
 - (void)setConnected:(BOOL)connected {
     _connected = connected;
+    _keyboardButton.hidden = !connected;
     [_table reloadData];
 }
 
@@ -146,7 +193,7 @@
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return 2; }
 
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return self.connected ? 2 : 0; // Keyboard, Disconnect
+    if (section == 0) return self.connected ? 1 : 0; // Disconnect
     return MAX((NSInteger)_services.count, 1);
 }
 
@@ -157,9 +204,8 @@
     c.detailTextLabel.textColor = UIColor.grayColor;
     c.selectionStyle = UITableViewCellSelectionStyleDefault;
     if (ip.section == 0) {
-        BOOL kb = ip.row == 0;
-        c.textLabel.text = kb ? NSLocalizedString(@"Keyboard", nil) : NSLocalizedString(@"Disconnect", nil);
-        c.textLabel.textColor = kb ? UIColor.whiteColor : [UIColor colorWithRed:1 green:0.4 blue:0.4 alpha:1];
+        c.textLabel.text = NSLocalizedString(@"Disconnect", nil);
+        c.textLabel.textColor = [UIColor colorWithRed:1 green:0.4 blue:0.4 alpha:1];
         c.detailTextLabel.text = nil;
     } else if (_services.count == 0) {
         c.textLabel.text = NSLocalizedString(@"Searching for computers…", nil);
@@ -183,8 +229,7 @@
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [t deselectRowAtIndexPath:ip animated:YES];
     if (ip.section == 0) {
-        if (ip.row == 0) { if (self.onKeyboard) self.onKeyboard(); }
-        else if (self.onDisconnect) self.onDisconnect();
+        if (self.onDisconnect) self.onDisconnect();
         return;
     }
     if (ip.row >= (NSInteger)_services.count) return;
