@@ -219,6 +219,9 @@ pub fn run(
     conn.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
     let mut reader = conn.try_clone_conn()?;
     let cancel = conn.try_clone_conn()?;
+    // closes the link when the reader stops, so a writer blocked on a dead link (seen over USB: 36 s
+    // until the send timed out) gives up at once instead of holding the session
+    let closer = Mutex::new(conn.try_clone_conn()?);
     let peer_addr = conn.peer_addr_conn();
     let mut udp_key: Option<[u8; 32]> = None;
     let mut writer = conn;
@@ -340,6 +343,7 @@ pub fn run(
         let rd = sc.spawn(|| {
             let r = reader_loop(&mut link_rx, stream, &stats, &audio, &writer, &media, &left);
             alive.store(false, Ordering::SeqCst);
+            closer.lock().unwrap_or_else(|e| e.into_inner()).shutdown_conn();
             r
         });
         let au = sc.spawn(|| {

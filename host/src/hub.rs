@@ -151,8 +151,13 @@ impl Hub {
                     eprintln!("USB connected: ending the Wi-Fi session");
                     cur.cancel.shutdown_conn();
                 } else if same_device && link == cur.link {
-                    // the cable always wins: Wi-Fi never replaces a USB session, not even its own
                     eprintln!("the same device reconnected: replacing its previous session");
+                    cur.cancel.shutdown_conn();
+                } else if same_device && link == Link::Net {
+                    // the iPad on the cable dials over Wi-Fi only when its cable session is dead to it
+                    // (seen: a stalled USB link refused it as "busy" four times); take it over Wi-Fi —
+                    // the cable takes the session back as soon as it reconnects
+                    eprintln!("the iPad on the cable came over Wi-Fi: its cable session is dead, replacing it");
                     cur.cancel.shutdown_conn();
                 } else {
                     bail!("busy: another session is running");

@@ -3,6 +3,11 @@
 ## Done
 
 ### 2026-12-15
+- **A dead cable session no longer locks the iPad out** (seen 04:42: the USB link stalled, the host kept
+  the session for 36 s and refused the iPad's Wi-Fi attempts as "busy" four times): when the reader stops,
+  the host closes the link so a writer blocked on it gives up at once (~5 s instead of ~36 s); and the
+  iPad on the cable dialing over Wi-Fi replaces its cable session (to the iPad it is dead) — the cable
+  takes the session back once it reconnects. Not reproduced on purpose; watch the log.
 - **Linux: typing from the iPad works in any layout.** Mutter types a keysym only if the active layout
   has it: with RU active no Latin letter came through, and Cyrillic never did (it was sent as Unicode
   keysyms, the ru layout lists Cyrillic_a…). Cyrillic now goes as the layout's keysyms; before a letter of
