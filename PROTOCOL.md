@@ -12,7 +12,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x02 | FRAME_SHOWN | u32 frame_id — the frame was handed to the display layer |
 | 0x03 | PONG | u64 — echo of the PING value |
 | 0x04 | KEYFRAME_REQ | — (decoder error, a keyframe is needed) |
-| 0x05 | POINTER | u8 action (0 move, 1 down, 2 up) · u8 button (0 left, 1 right, 2 middle) · u16 x · u16 y (0..65535, screen fraction) |
+| 0x05 | POINTER | u8 action (0 move, 1 down, 2 up) · u8 button (0 left, 1 right, 2 middle) · u16 x · u16 y (0..65535, screen fraction) · *optional: u32 client clock, ms (send time; the host measures how evenly moves arrive)* |
 | 0x06 | SCROLL | i16 dx · i16 dy — content offset as a screen fraction × 32767; dy > 0 moves content down |
 | 0x07 | AUDIO_MODE | u8 where audio plays: 0 computer, 1 iPad |
 | 0x08 | KEY_TEXT | UTF-8 text typed on the iPad (inserted as characters, independent of the keyboard layout) |

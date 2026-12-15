@@ -194,6 +194,8 @@ struct Stats {
     last_pong_us: u64,
     /// the window that the last report() summarized, for the bitrate controller
     last: Window,
+    /// the touch path: how pointer moves arrive and how soon a frame shows them
+    input: crate::input_meter::InputMeter,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -236,6 +238,13 @@ impl Stats {
         let en = format!(
             "{link} · {transport} · {fps} fps  {mbps:.1}/{tgt:.0} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
         );
+        let en = match self.input.take() {
+            Some(i) => format!(
+                "{en}  touch {} moves, gap max {:.0} ms, uplink p95 +{:.0} ms, to capture {:.1} ms",
+                i.moves, i.max_gap_ms, i.uplink_p95_ms, i.to_capture_ms
+            ),
+            None => en,
+        };
         let pong_age_ms = if self.last_pong_us == 0 { 0.0 } else { now_us().saturating_sub(self.last_pong_us) as f64 / 1000.0 };
         let rtt_ms = median_ms(&mut self.rtts);
         self.rtts.clear();
@@ -626,6 +635,7 @@ fn writer_loop(
                         s.inflight.clear();
                     }
                     s.inflight.insert(frame_id, capture_us);
+                    s.input.on_frame(capture_us);
                     s.encode.push(now_us().saturating_sub(capture_us));
                     s.frames += 1;
                     s.bytes += data.len() as u64;
@@ -721,6 +731,16 @@ fn reader_loop(
                 };
                 let x = u16::from_be_bytes([p[2], p[3]]) as f64 / 65535.0;
                 let y = u16::from_be_bytes([p[4], p[5]]) as f64 / 65535.0;
+                {
+                    // optional client clock (ms) after the coordinates, for the touch-path measurement
+                    let sent = p.get(6..10).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
+                    let mut s = stats.lock().unwrap();
+                    match action {
+                        PointerAction::Move => s.input.on_move(now_us(), sent),
+                        PointerAction::Up => s.input.on_release(),
+                        _ => {}
+                    }
+                }
                 stream.pointer(action, button, x, y);
             }
             c2h::SCROLL if p.len() >= 4 => {

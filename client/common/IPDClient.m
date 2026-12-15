@@ -188,12 +188,13 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
 }
 
 - (void)sendPointer:(IPDPointerAction)action button:(IPDMouseButton)button x:(float)x y:(float)y {
-    uint8_t p[6];
+    uint8_t p[10];
     p[0] = (uint8_t)action;
     p[1] = (uint8_t)button;
     wr16(p + 2, (uint16_t)(fminf(fmaxf(x, 0), 1) * 65535.0f));
     wr16(p + 4, (uint16_t)(fminf(fmaxf(y, 0), 1) * 65535.0f));
-    [self send:C2H_POINTER payload:p length:6];
+    wr32(p + 6, (uint32_t)(uint64_t)(nowSec() * 1000.0)); // send time: the host measures the uplink
+    [self send:C2H_POINTER payload:p length:10];
 }
 
 - (void)sendScrollX:(float)dx y:(float)dy {
