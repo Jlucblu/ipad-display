@@ -294,6 +294,7 @@ pub fn run(
         }
     };
     eprintln!("session ready to stream after {} ms (handshake + HELLO)", t0.elapsed().as_millis());
+    crate::knock::session_started();
     crate::platform::set_status(crate::platform::Status::Connected(&device, if link == Link::Usb { "USB" } else { "Wi-Fi" }));
     // GNOME refuses new screencast sessions while the screen is locked: keep the link, let the iPad go
     // dark (SLEEP) and try again every second until the screen is unlocked or the iPad goes away
@@ -355,6 +356,7 @@ pub fn run(
     });
     *audio.capture.lock().unwrap() = None; // stop audio first: it unmutes the computer
     hub.return_pipeline(pipe); // kept briefly so a reconnect is quick
+    crate::knock::session_ended(peer, &device, link, left.load(Ordering::SeqCst));
     if left.load(Ordering::SeqCst) {
         return Err(Left.into());
     }

@@ -4,15 +4,7 @@ use anyhow::Result;
 /// Announces a service with a pure-Rust responder. It needs a host name of its own: announcing the
 /// machine's real name next to the system responder can make the OS rename the computer.
 pub fn advertise(name: &str, service_type: &str, port: u16, txt: &[(&str, &str)]) -> Result<()> {
-    use std::sync::OnceLock;
-    static DAEMON: OnceLock<mdns_sd::ServiceDaemon> = OnceLock::new();
-    let daemon = match DAEMON.get() {
-        Some(d) => d,
-        None => {
-            let d = mdns_sd::ServiceDaemon::new()?;
-            DAEMON.get_or_init(|| d)
-        }
-    };
+    let daemon = daemon()?;
     exit_handler(daemon);
     let id = txt.iter().find(|(k, _)| *k == "id").map(|(_, v)| *v).unwrap_or("host");
     let info = mdns_sd::ServiceInfo::new(&format!("{service_type}.local."), name, &format!("ipd-{id}.local."), "", port, txt)?
@@ -57,4 +49,55 @@ fn exit_handler(daemon: &'static mdns_sd::ServiceDaemon) {
             std::process::exit(128 + sig);
         });
     });
+}
+
+fn daemon() -> Result<&'static mdns_sd::ServiceDaemon> {
+    use std::sync::OnceLock;
+    static DAEMON: OnceLock<mdns_sd::ServiceDaemon> = OnceLock::new();
+    Ok(match DAEMON.get() {
+        Some(d) => d,
+        None => {
+            let d = mdns_sd::ServiceDaemon::new()?;
+            DAEMON.get_or_init(|| d)
+        }
+    })
+}
+
+/// Services of a type announced on the local network, gathered for `wait`.
+pub fn browse(service_type: &str, wait: std::time::Duration) -> Result<Vec<super::Found>> {
+    use std::time::Instant;
+    let ty = format!("{service_type}.local.");
+    let daemon = daemon()?;
+    let rx = daemon.browse(&ty)?;
+    let end = Instant::now() + wait;
+    let mut found: Vec<super::Found> = Vec::new();
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        let Ok(ev) = rx.recv_timeout(left) else { break };
+        if let mdns_sd::ServiceEvent::ServiceResolved(info) = ev {
+            let name = info.get_fullname().strip_suffix(&format!(".{ty}")).unwrap_or(info.get_fullname()).to_string();
+            // IPv4 first: the iPad's link-local IPv6 needs a scope id
+            let mut addrs: Vec<_> = info.get_addresses().iter().copied().collect();
+            addrs.sort_by_key(|a| !a.is_ipv4());
+            let Some(addr) = addrs.first() else { continue };
+            let txt = info.get_properties().iter().map(|p| (p.key().to_string(), p.val_str().to_string())).collect();
+            found.retain(|f| f.name != name);
+            found.push(super::Found { name, addr: addr.to_string(), port: info.get_port(), txt });
+        }
+    }
+    let _ = daemon.stop_browse(&ty);
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Lists iPads on the network: `cargo test -- --ignored --nocapture list_ipads`.
+    #[test]
+    #[ignore]
+    fn list_ipads() {
+        for ty in ["_ipad-display._tcp", "_ipd-host._tcp"] {
+            for f in super::browse(ty, std::time::Duration::from_secs(3)).unwrap() {
+                println!("{ty}: {} {}:{} {:?}", f.name, f.addr, f.port, f.txt);
+            }
+        }
+    }
 }

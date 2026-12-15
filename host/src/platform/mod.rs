@@ -177,6 +177,30 @@ pub fn display_retry_later(e: &anyhow::Error) -> bool {
 #[cfg(not(target_os = "macos"))]
 mod mdns;
 
+/// A service found over Bonjour.
+#[allow(dead_code)]
+pub struct Found {
+    pub name: String,
+    pub addr: String,
+    pub port: u16,
+    pub txt: std::collections::HashMap<String, String>,
+}
+
+/// iPads announcing `_ipad-display._tcp` on the local network (with their TXT records).
+#[cfg(not(target_os = "macos"))]
+pub fn find_ipads() -> Vec<Found> {
+    mdns::browse("_ipad-display._tcp", std::time::Duration::from_secs(3)).unwrap_or_else(|e| {
+        eprintln!("Bonjour browse failed: {e:#}");
+        Vec::new()
+    })
+}
+
+/// macOS: not wired yet (the menu browses with NSNetServiceBrowser); the safety net stays off.
+#[cfg(target_os = "macos")]
+pub fn find_ipads() -> Vec<Found> {
+    Vec::new()
+}
+
 #[cfg(target_os = "linux")]
 mod gst;
 #[cfg(target_os = "linux")]

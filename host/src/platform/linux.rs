@@ -248,12 +248,28 @@ impl Drop for LinuxDisplay {
     }
 }
 
-/// The H.264 encoder: VA-API when present (AMD/Intel), otherwise x264. IPD_ENCODER=va|x264 overrides.
+/// NVENC failed once in this process (no CUDA/GL interop, say): VA-API from then on.
+static NV_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// The H.264 encoder: NVENC when present (NVIDIA: ~3.5 ms for upload, scaling and encoding against
+/// ~12.5 ms on a Radeon 680M), then VA-API (AMD/Intel), otherwise x264. IPD_ENCODER=nv|va|x264 overrides.
 fn encoder_chain(p: &StreamParams) -> String {
     let want = std::env::var("IPD_ENCODER").unwrap_or_default();
-    let va = want != "x264" && gst::has_element("vah264enc") && gst::has_element("vapostproc");
+    let nv = (want.is_empty() || want == "nv")
+        && !NV_FAILED.load(Ordering::SeqCst)
+        && ["nvh264enc", "glupload", "glcolorconvert", "glcolorscale"].iter().all(|e| gst::has_element(e));
+    let va = !nv && want != "x264" && gst::has_element("vah264enc") && gst::has_element("vapostproc");
     let gop = (p.fps * 60).min(1024); // vah264enc allows at most 1024
-    if va {
+    if nv {
+        // scaled on the GPU through OpenGL (on the NVIDIA card, like the encoder); RGBA goes into NVENC
+        // as is (it converts to YUV itself); no B-frames, a frame comes out as soon as it went in
+        format!(
+            "glupload ! glcolorconvert ! glcolorscale ! video/x-raw(memory:GLMemory),width={w},height={h},format=RGBA ! \
+             nvh264enc name=enc preset=p1 tune=ultra-low-latency zerolatency=true bframes=0 gop-size={gop} \
+             rc-mode=vbr bitrate={kbps} vbv-buffer-size={cpb} qp-min-i=22 qp-min-p=22 ! video/x-h264,profile=high",
+            w = p.width, h = p.height, kbps = p.bitrate_kbps, cpb = p.bitrate_kbps / 2
+        )
+    } else if va {
         // no B-frames, one reference: the iPad shows each frame as soon as it is decoded
         format!(
             "vapostproc ! video/x-raw(memory:VAMemory),width={w},height={h},format=NV12 ! \
@@ -363,6 +379,8 @@ struct Running {
     pipe: Arc<Pipeline>,
     enc: Arc<Element>,
     sink: Arc<Element>,
+    /// the encoder is NVENC
+    nv: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -451,12 +469,21 @@ impl Capture {
         // no waiting for PLAYING: the sink prerolls only on the first frame, which comes from PipeWire next
         pipe.play(Duration::ZERO)?;
         let pw = PwStream::start(source, src)?;
-        Ok(Running { pw, pipe, enc, sink })
+        Ok(Running { pw, pipe, enc, sink, nv: desc.contains("nvh264enc") })
     }
     fn start(describe: Box<dyn Fn(u32) -> String + Send + Sync>, source: PwSource, kbps: u32) -> Result<Capture> {
-        let desc = describe(kbps);
-        let restarts_on_change = desc.contains("vah264enc");
-        let r = Self::launch(&desc, source)?;
+        let mut desc = describe(kbps);
+        let r = match Self::launch(&desc, source) {
+            Err(e) if desc.contains("nvh264enc") => {
+                eprintln!("capture: NVENC unavailable ({e:#}) — using VA-API");
+                NV_FAILED.store(true, Ordering::SeqCst);
+                desc = describe(kbps);
+                Self::launch(&desc, source)?
+            }
+            r => r?,
+        };
+        // VA-API (also after an NVENC fallback); x264 and NVENC change the rate in place
+        let restarts_on_change = !desc.contains("x264enc");
         Ok(Capture {
             describe,
             source,
@@ -481,7 +508,7 @@ impl Capture {
             return;
         }
         let sharp_drop = (want as u64) * 100 <= (a.0 as u64) * 60 && a.1.elapsed() > Duration::from_secs(3);
-        if self.restarts_on_change && !keyframe_coming && !sharp_drop {
+        if self.restarts_on_change && !self.uses_nv() && !keyframe_coming && !sharp_drop {
             return;
         }
         self.running().1.set_uint("bitrate", want);
@@ -498,6 +525,9 @@ impl Capture {
         if !r.pw.p.is_null() {
             r.pw.kick();
         }
+    }
+    fn uses_nv(&self) -> bool {
+        self.cur.lock().unwrap_or_else(|e| e.into_inner()).nv
     }
     fn running(&self) -> (Arc<Pipeline>, Arc<Element>, Arc<Element>) {
         let r = self.cur.lock().unwrap_or_else(|e| e.into_inner());
@@ -567,6 +597,10 @@ fn pull_video(capture: &Capture, sink: &Sink, stop: &AtomicBool, dead: &AtomicBo
         let Some(s) = appsink.pull(Duration::from_millis(100)) else {
             if let Some(e) = pipe.error() {
                 eprintln!("capture: {e}");
+                if capture.uses_nv() && !NV_FAILED.swap(true, Ordering::SeqCst) {
+                    eprintln!("capture: NVENC failed — switching to VA-API");
+                    capture.restart();
+                }
             }
             if appsink.is_eos() && last_err.elapsed() > Duration::from_secs(5) {
                 eprintln!("capture: the stream ended");
