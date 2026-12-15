@@ -757,7 +757,7 @@ static void udpLost(void *ctx) {
     [(__bridge IPDClient *)ctx streamLost];
 }
 static void udpLog(void *ctx, const char *message) {
-    [(__bridge IPDClient *)ctx remoteLog:@"%s", message];
+    [(__bridge IPDClient *)ctx remoteLog:@"%@", [NSString stringWithUTF8String:message] ?: @"?"]; // %s is not UTF-8
 }
 
 - (void)startUdpBeside:(int)tcp {
