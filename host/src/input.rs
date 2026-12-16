@@ -12,6 +12,8 @@ use crate::platform::{MouseButton, PointerAction};
 pub const KIND_INPUT: u8 = 0x21;
 pub const KIND_SHOWN: u8 = 0x22;
 pub const KIND_NACK: u8 = 0x23;
+/// u32 frame id · u32 client ms: the frame went to the display then (for clients told so by INPUT_UDP)
+pub const KIND_SHOWN_AT: u8 = 0x24;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Cmd {

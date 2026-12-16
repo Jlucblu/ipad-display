@@ -9,7 +9,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | Type | Name | Payload |
 |---|---|---|
 | 0x01 | HELLO | u16 version · u16 screen width px · u16 screen height px · u8 max fps · *optional: u8 language (1 = Russian, otherwise English) · u8 flags (bit 0 = plays audio, bit 1 = decodes Opus, bit 2 = takes recovery frames)* |
-| 0x02 | FRAME_SHOWN | u32 frame_id — the frame was handed to the display layer |
+| 0x02 | FRAME_SHOWN | u32 frame_id — the frame was handed to the display layer · *optional: u32 client clock, ms, when it was (the same clock as POINTER's)* |
 | 0x03 | PONG | u64 — echo of the PING value |
 | 0x04 | KEYFRAME_REQ | *optional: u8 1 = the decoder was reset and needs a real keyframe* — a frame was lost (see Recovery frames) |
 | 0x05 | POINTER | u8 action (0 move, 1 down, 2 up) · u8 button (0 left, 1 right, 2 middle) · u16 x · u16 y (0..65535, screen fraction) · *optional: u32 client clock, ms (send time; the host measures how evenly moves arrive) · u16 press number (see UDP input)* |
@@ -31,7 +31,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 | 0x85 | AUDIO_CONFIG | u32 sample rate · u8 channels · *optional: u8 codec (0 PCM, 1 Opus)* — sent before the first AUDIO and on change |
 | 0x86 | AUDIO | codec 0: PCM, signed 16-bit **little-endian**, interleaved (~5 ms per message); codec 1: one Opus packet (10 ms, CELT low-delay, ~96 kbit/s stereo) |
 | 0x87 | AUDIO_STATE | u8 audio mode now in effect (reply to AUDIO_MODE, once after HELLO, and when the computer's menu switches it) |
-| 0x8B | INPUT_UDP | — input datagrams from the client arrive (see UDP input); sent once per UDP setup |
+| 0x8B | INPUT_UDP | — input datagrams from the client arrive (see UDP input); sent once per UDP setup · *optional: u8 flags, bit 0 = the host takes 0x24 "shown at" datagrams* |
 | 0x8A | SLEEP | u8 1 = the computer's screens are asleep (or the computer is going to sleep), 0 = awake. Sent after HELLO and on every change; the client goes dark and lets the iPad lock itself, and its next touch sends WAKE instead of a click |
 
 ## Secure channel (network connections)
@@ -122,6 +122,7 @@ seq. Bodies:
 |---|---|
 | 0x21 input | u16 x · u16 y · u32 client ms · u8 n · n × (u16 press number · u8 action (1 down, 2 up) · u8 button · u16 x · u16 y), the last presses, oldest first |
 | 0x22 shown | u32 frame_id — as FRAME_SHOWN |
+| 0x24 shown at | u32 frame_id · u32 client ms — as FRAME_SHOWN with its time; only to a host whose INPUT_UDP set flags bit 0 |
 | 0x23 NACK | as the TCP NACK payload |
 
 The host answers the first input datagram with **0x8B INPUT_UDP** over TCP; from then on the client sends
@@ -137,4 +138,7 @@ Audio is sent only to clients that set the audio flag in HELLO; the mode is kept
 reconnects. In mode 1 the computer's own output is muted while the client is connected. Playing on both at
 once was dropped: the iPad lags the computer by tens of milliseconds, which sounds like a strong echo.
 
-Latency is measured on the host: `FRAME_SHOWN arrival − frame capture time − RTT/2`.
+Latency is measured on the host: `FRAME_SHOWN arrival − frame capture time − RTT/2`. The touch path is
+measured on the client's own clock, so no clock sync is needed: a move's send time (POINTER / input
+datagram) against the time the client handed the first frame captured after that move to its display
+(FRAME_SHOWN / "shown at"); the host logs the median as "to shown".

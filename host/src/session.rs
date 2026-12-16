@@ -282,8 +282,8 @@ impl Stats {
         self.audio_bytes = 0;
         let log = match self.input.take() {
             Some(i) => format!(
-                "{en_audio}  touch {} moves, gap max {:.0} ms, uplink p95 +{:.0} ms, to capture {:.1} ms",
-                i.moves, i.max_gap_ms, i.uplink_p95_ms, i.to_capture_ms
+                "{en_audio}  touch {} moves, gap max {:.0} ms, uplink p95 +{:.0} ms, to capture {:.1} ms, to shown {:.0} ms",
+                i.moves, i.max_gap_ms, i.uplink_p95_ms, i.to_capture_ms, i.to_shown_ms
             ),
             None => en_audio,
         };
@@ -615,14 +615,21 @@ fn input_loop(media: &Media, stream: &dyn Stream, stats: &Mutex<Stats>, w: &Mute
                 if !confirmed {
                     confirmed = true;
                     // the client keeps moves on TCP until it hears this
-                    if send(w, h2c::INPUT_UDP, &[]).is_ok() {
+                    // flags: bit 0 = "shown at" datagrams understood
+                    if send(w, h2c::INPUT_UDP, &[&[1u8]]).is_ok() {
                         eprintln!("input over UDP");
                     }
                 }
             }
             crate::input::KIND_SHOWN => {
                 for id in p.chunks_exact(4) {
-                    frame_shown(stats, u32::from_be_bytes([id[0], id[1], id[2], id[3]]));
+                    frame_shown(stats, u32::from_be_bytes([id[0], id[1], id[2], id[3]]), None);
+                }
+            }
+            crate::input::KIND_SHOWN_AT => {
+                for c in p.chunks_exact(8) {
+                    let id = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+                    frame_shown(stats, id, Some(u32::from_be_bytes([c[4], c[5], c[6], c[7]])));
                 }
             }
             crate::input::KIND_NACK => {
@@ -633,10 +640,14 @@ fn input_loop(media: &Media, stream: &dyn Stream, stats: &Mutex<Stats>, w: &Mute
     }
 }
 
-/// The client handed a frame to its display (FRAME_SHOWN over TCP or UDP).
-fn frame_shown(stats: &Mutex<Stats>, id: u32) {
+/// The client handed a frame to its display (FRAME_SHOWN over TCP or UDP), at `client_ms` on its clock
+/// if it said.
+fn frame_shown(stats: &Mutex<Stats>, id: u32, client_ms: Option<u32>) {
     let now = now_us();
     let mut s = stats.lock().unwrap();
+    if let Some(ms) = client_ms {
+        s.input.on_shown(id, ms);
+    }
     if let Some(cap) = s.inflight.remove(&id) {
         s.acked += 1;
         let one_way = s.rtt_us / 2;
@@ -857,7 +868,7 @@ fn writer_loop(
                         }
                         s.ltr.insert(frame_id, token);
                     }
-                    s.input.on_frame(capture_us);
+                    s.input.on_frame(capture_us, frame_id);
                     s.encode.push(now_us().saturating_sub(capture_us));
                     s.frames += 1;
                     s.bytes += data.len() as u64;
@@ -918,7 +929,10 @@ fn reader_loop(
     loop {
         let (ty, p) = r.recv()?;
         match ty {
-            c2h::FRAME_SHOWN if p.len() >= 4 => frame_shown(stats, u32::from_be_bytes([p[0], p[1], p[2], p[3]])),
+            c2h::FRAME_SHOWN if p.len() >= 4 => {
+                let ms = (p.len() >= 8).then(|| u32::from_be_bytes([p[4], p[5], p[6], p[7]]));
+                frame_shown(stats, u32::from_be_bytes([p[0], p[1], p[2], p[3]]), ms)
+            }
             c2h::PONG if p.len() >= 8 => {
                 let sent = u64::from_be_bytes(p[..8].try_into().unwrap());
                 let mut s = stats.lock().unwrap();
@@ -1224,10 +1238,10 @@ mod tests {
             s.inflight.insert(8, 2);
             s.ltr.insert(7, 53); // frame 7 carried LTR token 53
         }
-        frame_shown(&stats, 8);
+        frame_shown(&stats, 8, None);
         assert!(stats.lock().unwrap().ltr_acks.is_empty());
-        frame_shown(&stats, 7);
-        frame_shown(&stats, 7); // a repeated acknowledgement
+        frame_shown(&stats, 7, None);
+        frame_shown(&stats, 7, None); // a repeated acknowledgement
         assert_eq!(stats.lock().unwrap().ltr_acks, vec![53]);
     }
 

@@ -96,6 +96,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     struct sockaddr_storage _udpHost; // set before _udpHostKnown
     volatile BOOL _udpHostKnown;
     volatile BOOL _udpInput;          // the host confirmed that it gets them
+    volatile BOOL _shownAt;           // ... and takes "shown at" datagrams (frame id + our clock)
     uint8_t _upKey[32];               // under _upLock
     uint64_t _upSeq;                  // under _upLock
     IPDPresses _presses;              // under _upLock
@@ -813,7 +814,10 @@ static BOOL isLoopbackPeer(int fd) {
                         });
                     }
                     break;
-                case H2C_INPUT_UDP: _udpInput = _udpMedia && _udpHostKnown; break;
+                case H2C_INPUT_UDP:
+                    _shownAt = plen >= 1 && (pl[0] & 1);
+                    _udpInput = _udpMedia && _udpHostKnown;
+                    break;
                 case H2C_SLEEP:
                     if (plen >= 1) {
                         BOOL asleep = pl[0] != 0;
@@ -889,6 +893,7 @@ static void udpLog(void *ctx, const char *message) {
     pthread_mutex_unlock(&_upLock);
     _udpHostKnown = NO;
     _udpInput = NO;
+    _shownAt = NO;
     _udpStop = NO;
     _udpReadyAt = 0;
     _udpMedia = YES; // from now on the TCP reader ignores video
@@ -1075,10 +1080,14 @@ static void udpLog(void *ctx, const char *message) {
     [_layer enqueueSampleBuffer:sb];
     CFRelease(sb);
 
-    uint8_t ack[4];
+    // the frame id and when it went to the display, on our clock: the host matches it to the touch the frame
+    // shows (sent with the same clock) to time the whole way, touch → frame on the iPad
+    uint8_t ack[8];
     wr32(ack, frameId);
+    wr32(ack + 4, clientMs());
     if (!_firstShown) { _firstShown = YES; NSLog(@"ipd: first frame shown"); }
-    uint8_t up[5] = {IPD_UP_SHOWN, ack[0], ack[1], ack[2], ack[3]};
-    if (!(_udpInput && [self sendUp:up length:5])) [self send:C2H_FRAME_SHOWN payload:ack length:4];
+    uint8_t up[9] = {_shownAt ? IPD_UP_SHOWN_AT : IPD_UP_SHOWN};
+    memcpy(up + 1, ack, 8);
+    if (!(_udpInput && [self sendUp:up length:_shownAt ? 9 : 5])) [self send:C2H_FRAME_SHOWN payload:ack length:8];
 }
 @end

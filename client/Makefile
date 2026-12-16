@@ -71,6 +71,13 @@ install-ssh: $(BUILD)/IPadDisplay.ipa
 	scp -O $(SSH_OPTS) -P $(IPAD_PORT) $< $(IPAD_SSH):/var/mobile/Downloads/IPadDisplay.ipa
 	ssh $(SSH_OPTS) -p $(IPAD_PORT) $(IPAD_SSH) appinst /var/mobile/Downloads/IPadDisplay.ipa
 
+# --- decode time of the iPad (backlog 10.1): a command-line tool to run over SSH, see tools/decode_bench.m ---
+decode-bench: $(BUILD)/decode-bench
+$(BUILD)/decode-bench: tools/decode_bench.m
+	@mkdir -p $(BUILD)
+	$(CC) $(IOS_T) -fobjc-arc -O2 -Wall tools/decode_bench.m -o $@ -framework Foundation -framework VideoToolbox -framework CoreMedia -framework CoreVideo
+	@if command -v ldid >/dev/null; then ldid -S $@; fi
+
 # --- the client's icons rendered on the Mac, to look at them: build/icons.png ---
 icons-preview: ios/IPDIcons.c ios/IPDIcons.h tests/icons_preview.c
 	@mkdir -p $(BUILD)
@@ -123,4 +130,4 @@ $(BUILD)/test_reassembly: tests/test_reassembly.c common/IPDReassembly.c common/
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all ios viewer clean install-ssh test icons-preview
+.PHONY: all ios viewer clean install-ssh test icons-preview decode-bench

@@ -14,6 +14,9 @@ pub struct InputWindow {
     pub uplink_p95_ms: f64,
     /// from a move arriving to the capture of the next frame (median), ms: cursor update + compositor
     pub to_capture_ms: f64,
+    /// from the client sending a move to the client handing the first frame that shows it to its display
+    /// (median), on the client's clock: uplink + computer + encode + transfer; 0 without client times
+    pub to_shown_ms: f64,
 }
 
 #[derive(Default)]
@@ -25,9 +28,13 @@ pub struct InputMeter {
     delays: Vec<i64>,
     /// the client's last clock reading and the same moment unwrapped, ms
     sent: Option<(u32, i64)>,
-    /// the first move not yet seen in a captured frame
+    /// the first move not yet seen in a captured frame, and its client send time
     pending_since_us: Option<u64>,
+    pending_sent_ms: Option<u32>,
     to_capture: Vec<u64>,
+    /// frames that show a move (frame id → the move's client send time), until the client reports them shown
+    showing: Vec<(u32, u32)>,
+    to_shown: Vec<u32>,
 }
 
 impl InputMeter {
@@ -49,15 +56,33 @@ impl InputMeter {
         }
         if self.pending_since_us.is_none() {
             self.pending_since_us = Some(arrival_us);
+            self.pending_sent_ms = sent_ms;
         }
     }
 
-    /// A frame captured at `capture_us` went out: it shows every move that arrived before it.
-    pub fn on_frame(&mut self, capture_us: u64) {
+    /// Frame `frame_id`, captured at `capture_us`, went out: it shows every move that arrived before it.
+    pub fn on_frame(&mut self, capture_us: u64, frame_id: u32) {
         if let Some(since) = self.pending_since_us {
             if capture_us >= since {
                 self.to_capture.push(capture_us - since);
                 self.pending_since_us = None;
+                if let Some(sent) = self.pending_sent_ms.take() {
+                    if self.showing.len() >= 32 {
+                        self.showing.remove(0); // never reported (lost, or an old client)
+                    }
+                    self.showing.push((frame_id, sent));
+                }
+            }
+        }
+    }
+
+    /// The client handed frame `frame_id` to its display at `shown_ms` (its clock).
+    pub fn on_shown(&mut self, frame_id: u32, shown_ms: u32) {
+        if let Some(i) = self.showing.iter().position(|&(id, _)| id == frame_id) {
+            let (_, sent) = self.showing.remove(i);
+            let d = shown_ms.wrapping_sub(sent);
+            if d < 5_000 {
+                self.to_shown.push(d);
             }
         }
     }
@@ -76,11 +101,14 @@ impl InputMeter {
         };
         self.to_capture.sort_unstable();
         let to_capture_ms = self.to_capture.get(self.to_capture.len() / 2).copied().unwrap_or(0) as f64 / 1000.0;
-        let w = InputWindow { moves: self.moves, max_gap_ms: self.max_gap_us as f64 / 1000.0, uplink_p95_ms, to_capture_ms };
+        self.to_shown.sort_unstable();
+        let to_shown_ms = self.to_shown.get(self.to_shown.len() / 2).copied().unwrap_or(0) as f64;
+        let w = InputWindow { moves: self.moves, max_gap_ms: self.max_gap_us as f64 / 1000.0, uplink_p95_ms, to_capture_ms, to_shown_ms };
         self.moves = 0;
         self.max_gap_us = 0;
         self.delays.clear();
         self.to_capture.clear();
+        self.to_shown.clear();
         Some(w)
     }
 
@@ -97,7 +125,7 @@ mod tests {
     #[test]
     fn nothing_without_moves() {
         let mut m = InputMeter::default();
-        m.on_frame(1000);
+        m.on_frame(1000, 1);
         assert_eq!(m.take(), None);
     }
 
@@ -108,7 +136,7 @@ mod tests {
         for i in 0..60u64 {
             let sent_ms = 10_000 + (i * 16) as u32;
             m.on_move(510_003_000 + i * 16_000, Some(sent_ms));
-            m.on_frame(510_003_000 + i * 16_000 + 9_000); // captured 9 ms later
+            m.on_frame(510_003_000 + i * 16_000 + 9_000, i as u32); // captured 9 ms later
         }
         let w = m.take().unwrap();
         assert_eq!(w.moves, 60);
@@ -136,10 +164,10 @@ mod tests {
         let mut m = InputMeter::default();
         m.on_move(1_000_000, None);
         m.on_move(1_004_000, None);
-        m.on_frame(999_000); // captured before the moves: does not show them
-        m.on_frame(1_020_000); // shows both: counted once, from the first
+        m.on_frame(999_000, 1); // captured before the moves: does not show them
+        m.on_frame(1_020_000, 2); // shows both: counted once, from the first
         m.on_move(1_030_000, None);
-        m.on_frame(1_035_000);
+        m.on_frame(1_035_000, 3);
         let w = m.take().unwrap();
         assert_eq!(w.to_capture_ms, 20.0); // median of [5, 20]: the upper one
         assert_eq!(w.uplink_p95_ms, 0.0); // no client clock
@@ -152,6 +180,39 @@ mod tests {
         m.on_move(5_016_000, Some(15)); // wrapped: 16 ms later on the client too
         let w = m.take().unwrap();
         assert!(w.uplink_p95_ms < 1.0, "{w:?}");
+    }
+
+    /// The whole path on the client's own clock: the move was sent at 10 000 ms, the first frame showing it
+    /// went to the iPad's display at 10 031 ms → 31 ms, no clock sync needed.
+    #[test]
+    fn touch_to_shown_on_the_client_clock() {
+        let mut m = InputMeter::default();
+        m.on_move(900_000_000, Some(10_000));
+        m.on_frame(900_009_000, 41); // frame 41 shows it
+        m.on_move(900_016_000, Some(10_016)); // a later move, shown by frame 42
+        m.on_frame(900_025_000, 42);
+        m.on_shown(40, 10_005); // shows no move
+        m.on_shown(41, 10_031);
+        m.on_shown(42, 10_051);
+        m.on_shown(41, 10_090); // a repeat does not count twice
+        let w = m.take().unwrap();
+        assert_eq!(w.to_shown_ms, 35.0); // median of [31, 35]: the upper one
+    }
+
+    #[test]
+    fn touch_to_shown_without_client_times() {
+        let mut m = InputMeter::default();
+        m.on_move(1_000_000, None); // an old client: no send time
+        m.on_frame(1_009_000, 7);
+        m.on_shown(7, 123);
+        m.on_move(2_000_000, Some(u32::MAX - 5)); // the client clock wraps in between
+        m.on_frame(2_009_000, 8);
+        m.on_shown(8, 20);
+        assert_eq!(m.take().unwrap().to_shown_ms, 26.0);
+        m.on_move(3_000_000, Some(500));
+        m.on_frame(3_009_000, 9);
+        m.on_shown(9, 400); // earlier than the move: nonsense, ignored
+        assert_eq!(m.take().unwrap().to_shown_ms, 0.0);
     }
 
     #[test]

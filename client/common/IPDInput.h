@@ -10,6 +10,7 @@
 #define IPD_UP_INPUT 0x21 // datagram kinds, client → host
 #define IPD_UP_SHOWN 0x22
 #define IPD_UP_NACK 0x23
+#define IPD_UP_SHOWN_AT 0x24 // u32 frame id · u32 client ms (hosts that set INPUT_UDP flags bit 0)
 #define IPD_PRESSES_KEPT 4
 // largest INPUT body: kind · u16 x · u16 y · u32 ms · u8 n · n × 8
 #define IPD_INPUT_BODY_MAX (1 + 9 + 8 * IPD_PRESSES_KEPT)
