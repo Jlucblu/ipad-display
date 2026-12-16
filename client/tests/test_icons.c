@@ -24,7 +24,7 @@ int main(void) {
             ipd_icon_battery(c, sizes[s][0], sizes[s][1], white, i / 100.0, false);
             ipd_icon_battery(c, sizes[s][0], sizes[s][1], white, i / 100.0, true);
         }
-    for (CGFloat s = 4; s <= 60; s += 1) { ipd_icon_stats(c, s, white); ipd_icon_keyboard(c, s, white); ipd_icon_speed(c, s, white); }
+    for (CGFloat s = 4; s <= 60; s += 1) { ipd_icon_stats(c, s, white); ipd_icon_keyboard(c, s, white); ipd_icon_speed(c, s, white); ipd_icon_timer(c, s, white); }
     printf(bad ? "icons: %d FAILED\n" : "icons: all drawn\n", bad);
     CGColorRelease(white);
     CGContextRelease(c);

@@ -92,3 +92,19 @@ void ipd_icon_battery(CGContextRef c, CGFloat w, CGFloat h, CGColorRef color, do
         CGContextFillPath(c);
     }
 }
+
+void ipd_icon_timer(CGContextRef c, CGFloat s, CGColorRef color) {
+    CGFloat cx = 0.5 * s, cy = 0.56 * s, r = 0.36 * s, lw = 0.09 * s;
+    CGContextSetStrokeColorWithColor(c, color);
+    CGContextSetFillColorWithColor(c, color);
+    CGContextSetLineWidth(c, lw);
+    CGContextSetLineCap(c, kCGLineCapRound);
+    CGContextAddEllipseInRect(c, CGRectMake(cx - r, cy - r, 2 * r, 2 * r));
+    CGContextStrokePath(c);
+    // the hand at the top, the crown above
+    CGContextMoveToPoint(c, cx, cy);
+    CGContextAddLineToPoint(c, cx, cy - 0.6 * r);
+    CGContextMoveToPoint(c, cx - 0.12 * s, 0.07 * s);
+    CGContextAddLineToPoint(c, cx + 0.12 * s, 0.07 * s);
+    CGContextStrokePath(c);
+}

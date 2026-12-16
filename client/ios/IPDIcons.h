@@ -11,5 +11,7 @@ void ipd_icon_stats(CGContextRef c, CGFloat s, CGColorRef color);
 void ipd_icon_keyboard(CGContextRef c, CGFloat s, CGColorRef color);
 // A speedometer, the needle far right: the low-latency mode (a smaller, faster stream).
 void ipd_icon_speed(CGContextRef c, CGFloat s, CGColorRef color);
+// A stopwatch: the disconnect timer.
+void ipd_icon_timer(CGContextRef c, CGFloat s, CGColorRef color);
 // A battery w × h (about 2:1): a bolt while charging, otherwise filled to level (0…1; < 0 = unknown).
 void ipd_icon_battery(CGContextRef c, CGFloat w, CGFloat h, CGColorRef color, double level, bool charging);

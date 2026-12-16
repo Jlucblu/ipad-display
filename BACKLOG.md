@@ -10,6 +10,10 @@
   dial with BUSY, so the host leaves the cable alone and the iPad locks after its auto-lock time. Picking
   a computer or coming back from the lock screen lets the cable in again. While the computer sleeps the
   iPad is dark and locks anyway: no alert then. Logic in ios/IPDSleepTimer.c (tests/test_sleep.c).
+  First try (20:11–20:24) never fired: each sleep/wake of the computer's screens restarted the session and
+  with it the period. Now a reconnect keeps the period; only a touch, "Continue", the menu, a picked
+  computer or unlocking the iPad start it over. The overlay shows the time left top right next to the
+  battery (moved there), and lost its dark background (text with a shadow).
 - **Wi-Fi pings back to 10/s during video** (to measure on the device). After the battery change (03:30, 4/s
   while frames flow) one-second silences rose from ~0–11 to 27, 51, 92, 119 an hour; at 06:55 a PONG came
   back 9.8 s late (packets queued for a dozing radio, not lost). The battery measurement showed no gain
