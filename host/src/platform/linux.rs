@@ -149,6 +149,9 @@ struct LinuxDisplay {
     px: (u32, u32),
     scale: u32,
     refresh: u32,
+    /// the virtual monitor of the last stream and the layout before it appeared: the monitor lives as
+    /// long as this display, so a new stream on it (another stream size) finds it already there
+    monitor: Mutex<Option<(String, Snapshot)>>,
 }
 
 /// org.gnome.desktop.interface text-scaling-factor (1.0 when unknown)
@@ -238,7 +241,7 @@ pub fn create_display(o: &DisplayOptions) -> Result<Box<dyn Display>> {
         .ok()
         .flatten()
         .ok_or_else(|| anyhow!("Mutter did not start the virtual monitor's stream"))?;
-    Ok(Box::new(LinuxDisplay { conn, dead, rd, stream, node, px: (w * scale, h * scale), scale, refresh: o.refresh }))
+    Ok(Box::new(LinuxDisplay { conn, dead, rd, stream, node, px: (w * scale, h * scale), scale, refresh: o.refresh, monitor: Mutex::new(None) }))
 }
 
 impl Drop for LinuxDisplay {
@@ -302,11 +305,23 @@ impl Display for LinuxDisplay {
                 enc = encoder_chain(&StreamParams { bitrate_kbps: kbps, ..params })
             )
         };
-        let before = snapshot(&self.conn);
+        let kept = still_listed(self.monitor.lock().unwrap_or_else(|e| e.into_inner()).clone(), &connectors(&self.conn));
+        let before = kept.as_ref().map(|(_, b)| b.clone()).unwrap_or_else(|| snapshot(&self.conn));
         let source = PwSource { node, w: pw, h: ph, fps };
         let capture = Arc::new(Capture::start(Box::new(describe), source, p.bitrate_kbps)?);
-        let (connector, scale) = setup_monitor(&self.conn, &before, self.scale)?;
-        eprintln!("virtual monitor {connector} at scale {scale}");
+        let (connector, scale) = match kept {
+            Some((c, _)) => {
+                let s = scale_of(&self.conn, &c).unwrap_or(1.0);
+                eprintln!("virtual monitor {c} kept at scale {s}");
+                (c, s)
+            }
+            None => {
+                let (c, s) = setup_monitor(&self.conn, &before, self.scale)?;
+                eprintln!("virtual monitor {c} at scale {s}");
+                (c, s)
+            }
+        };
+        *self.monitor.lock().unwrap_or_else(|e| e.into_inner()) = Some((connector.clone(), before.clone()));
         // after a monitor reconfiguration Mutter hardly sends frames to a stream that was already
         // connected; a fresh connection gets the full rate again
         capture.restart();
@@ -805,6 +820,13 @@ fn snapshot(c: &Connection) -> Snapshot {
     }
 }
 
+/// The virtual monitor of the last stream on this display, if Mutter still lists it: then a new stream
+/// (another size) reuses it — the monitor lives as long as the display and keeps its name, so waiting
+/// for a new connector would wait in vain.
+fn still_listed<T>(kept: Option<(String, T)>, now: &[String]) -> Option<(String, T)> {
+    kept.filter(|(c, _)| now.contains(c))
+}
+
 /// Connectors of all monitors right now (to tell which one the virtual monitor is).
 fn connectors(c: &Connection) -> Vec<String> {
     display_state(c).map(|s| s.1.into_iter().map(|m| m.0 .0).collect()).unwrap_or_default()
@@ -1166,6 +1188,17 @@ impl Drop for LinuxAudio {
 #[cfg(test)]
 mod keysym_tests {
     use super::*;
+
+    #[test]
+    fn kept_monitor_is_reused_only_while_listed() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // the stream size changed: Mutter still lists our Meta-0 — reuse it (it comes back under the same name)
+        assert_eq!(still_listed(Some(("Meta-0".to_string(), 7)), &names(&["eDP-1", "Meta-0"])), Some(("Meta-0".to_string(), 7)));
+        // gone (screen locked, shell restarted): set up a new one
+        assert_eq!(still_listed(Some(("Meta-0".to_string(), 7)), &names(&["eDP-1"])), None);
+        // first stream on this display
+        assert_eq!(still_listed::<i32>(None, &names(&["eDP-1", "Meta-0"])), None);
+    }
 
     #[test]
     fn cyrillic_keysyms() {

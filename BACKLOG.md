@@ -2,6 +2,19 @@
 
 ## Done
 
+### 2026-12-16
+- **Linux: the low-latency switch restarts capture instead of ending the session.** A new stream size
+  restarts capture on the same display; the host waited for a new virtual monitor, but on Linux the
+  monitor lives as long as the display and keeps its name (Meta-0), so it gave up after 3 s and the session
+  ended. The kept monitor is reused now: capture in the new size in ~200 ms, the laptop's screens are not
+  reconfigured. Tested on Wi-Fi and USB (`still_listed`, test in linux.rs).
+- **Client: no picker flash when the switch restarts a cable session** (to build and check on the device).
+  On USB the iPad closes its session and the computer dials back ~0.5 s later; meanwhile the picker showed
+  for a moment (not on Wi-Fi, where the iPad dials itself). For 3 s after the switch the last picture
+  stays; the picker comes only if the session does not return. Open question: the Mac host shows no
+  flash — probably it dials back faster (on Linux: the 300 ms usbmuxd poll + ~200 ms capture restart before
+  the session counts as connected); not measured.
+
 ### 2026-12-15
 - **A dead cable session no longer locks the iPad out** (seen 04:42: the USB link stalled, the host kept
   the session for 36 s and refused the iPad's Wi-Fi attempts as "busy" four times): when the reader stops,
@@ -358,6 +371,13 @@
     the reply to AUDIO_MODE), so the iPad's switch shows the same state.
 
 ## Known issues
+- **Linux: fullscreen apps (XWayland games, Steam/Proton) can break when the iPad connects.** Measured
+  2026-12-16: on the virtual monitor's hotplug Mutter applies its defaults — the laptop panel goes to its
+  preferred 60 Hz and scale 1.333 — and ~1.3 s later the host restores 165 Hz / 1.0: two mode and scale
+  changes in a row. A stored layout cannot match: the virtual monitor's serial is a counter (0x23, 0x24…)
+  and cannot be set; monitors.xml is read only at login. Keeping the monitor for the host's lifetime was
+  rejected (an empty screen nobody can reach). Workaround: windowed mode or minimize before connecting.
+  Switching the stream size or reconnecting within the linger time does not reconfigure.
 - Frozen picture after the Mac's screens slept (idle dimming): ScreenCaptureKit stops with "no displays
   to capture" and does not list the virtual display while asleep; the restart gave up after 3 s. It now
   keeps waiting (once a second) and resumes when the screens wake. To confirm on the device.
