@@ -651,8 +651,10 @@ static const NSTimeInterval kBackgroundGrace = 30;
     NSDictionary *a = [self overlayAttributes];
     CGColorRef color = _stats.textColor.CGColor;
     NSMutableAttributedString *s = [NSMutableAttributedString new];
-    int left = _sleepFrom ? ipd_sleep_until_end(_sleepMinutes, _sleepFrom.timeIntervalSinceReferenceDate, NSDate.timeIntervalSinceReferenceDate) : -1;
-    if (left >= 0) {
+    // until the alert, then the alert's own countdown
+    int left = 0;
+    IPDSleepPhase phase = _sleepFrom ? ipd_sleep_phase(_sleepMinutes, _sleepFrom.timeIntervalSinceReferenceDate, NSDate.timeIntervalSinceReferenceDate, &left) : IPD_SLEEP_OFF;
+    if (phase == IPD_SLEEP_WAITING || phase == IPD_SLEEP_WARNING) {
         char t[16];
         ipd_sleep_format(left, t, sizeof t);
         [s appendAttributedString:[self overlayIcon:^(CGContextRef c, CGFloat w, CGFloat h) { ipd_icon_timer(c, w, color); } w:12 h:12]];

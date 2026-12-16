@@ -58,17 +58,8 @@ static void formats_the_time_left(void) {
     ipd_sleep_format(14 * 60, small, sizeof small); CHECK(strlen(small) == 2); // cut, never overrun
 }
 
-static void time_left_counts_to_the_disconnect(void) {
-    // the corner shows when the session ends: the wait plus the 60 s alert, then the countdown
-    CHECK(ipd_sleep_until_end(30, 100, 100) == 1860);
-    CHECK(ipd_sleep_until_end(30, 100, 1900.5) == 60);
-    CHECK(ipd_sleep_until_end(30, 100, 2000) == 0);
-    CHECK(ipd_sleep_until_end(0, 100, 100) == -1); // off
-}
-
 int main(void) {
     formats_the_time_left();
-    time_left_counts_to_the_disconnect();
     choices_cycle_and_wrap();
     off_never_warns();
     waits_until_the_time_is_up();
