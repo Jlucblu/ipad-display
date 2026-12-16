@@ -252,8 +252,14 @@
        10.5 ms, 1024×768 8.5 ms (P-frames of 15 KB); 2048×1536 is refused (-12910, level 4.2). Roughly
        5 ms + 4.4 ms per megapixel + a little per KB. The same stream on the Mac: 2–3 ms. So the iPad's
        decode (plus the wait for its next refresh, ~8 ms on average) is a larger share than capture + encode
-       (6 ms). Touch → frame handed to the iPad's display is now logged as "to shown" (client clock; to
-       measure on the device).
+       (6 ms). Touch → frame handed to the iPad's display is logged as "to shown" (client clock).
+       **Measured 2026-12-16 02:33–02:35** (seconds with ≥ 20 moves, medians): USB — uplink +1 ms, move →
+       capture **15 ms**, capture → shown 6.9 ms (encode 4.8), to shown 21 ms; Wi-Fi — move → capture 6.9 ms,
+       capture → shown 14.6 ms, to shown 19 ms, but uplink p95 +87 ms (moves bunched by the radio). With
+       decode (14 ms) and the wait for the refresh (~8 ms): **touch → photon ≈ 43 ms on USB**, plus the touch
+       scan and the panel. Odd: move → capture is 15 ms on USB in every second (56–58 fps) but 3–7 ms on
+       Wi-Fi after the first seconds (16–18 ms at its start) — the largest part the host controls; find out
+       why (SCK queue / frame pacing at a steady 60 fps? the TCP POINTER path?) before 10.2.
     2. *USB: capture + encode is ~70% of the measured latency* (6 of 8.7 ms; transfer 1–2 ms). Capture at
        the stream size (1664×1248) instead of scaling from 2048×1536; slice encoding so the transfer starts
        before the frame is done; large frames (keyframes, full-screen changes) make the 17 ms tail.
