@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and runs stream_sample.m: 10 s of video encoded like the host, for client/tools/decode_bench.m.
-# Usage: host/macos/stream-sample.sh [kbit/s] [out.ipds]
+# Usage: host/macos/stream-sample.sh [kbit/s] [out.ipds] [WxH]
 set -e
 cd "$(dirname "$0")"
 mkdir -p ../target

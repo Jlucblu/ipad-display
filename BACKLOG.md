@@ -246,6 +246,14 @@
     1. *Measure what is not measured* — probably the largest share of real latency: the wait for the Mac's
        compositor before capture and for the iPad's refresh after decode (up to 16.7 ms each at 60 Hz), the
        iPad 4's decode time (decode with VTDecompressionSession to time it), touch → photon.
+       **Decode measured 2026-12-16** (`host/macos/stream-sample.sh` → `client/tools/decode_bench.m` on the
+       iPad over SSH, 10 s of a synthetic desktop encoded like the host): the A6X takes **14.2 ms per P-frame
+       at 1664×1248** (p95 15, even for 4 KB frames), **30–35 ms per keyframe** (260 KB). By size: 1280×960
+       10.5 ms, 1024×768 8.5 ms (P-frames of 15 KB); 2048×1536 is refused (-12910, level 4.2). Roughly
+       5 ms + 4.4 ms per megapixel + a little per KB. The same stream on the Mac: 2–3 ms. So the iPad's
+       decode (plus the wait for its next refresh, ~8 ms on average) is a larger share than capture + encode
+       (6 ms). Touch → frame handed to the iPad's display is now logged as "to shown" (client clock; to
+       measure on the device).
     2. *USB: capture + encode is ~70% of the measured latency* (6 of 8.7 ms; transfer 1–2 ms). Capture at
        the stream size (1664×1248) instead of scaling from 2048×1536; slice encoding so the transfer starts
        before the frame is done; large frames (keyframes, full-screen changes) make the 17 ms tail.
@@ -313,6 +321,11 @@
        has no intra-refresh): after a loss the host sends a small recovery P-frame from a reference the
        iPad has shown (PROTOCOL.md, Recovery frames). To check on the device: that the A6X decoder takes
        them (otherwise the display layer fails and the client falls back to a keyframe). Was: (a burst that causes more loss) — intra-refresh / slices, see 10.3.
+       Seen working on the iPad 2026-12-15 (21 losses in 37 min, no display-layer failure).
+       **Other hosts (decided 2026-12-16):** each platform's hardware encoder (VideoToolbox, NVENC / VA-API,
+       Media Foundation) with the recovery frames of the common protocol (LTR where the encoder has it,
+       otherwise a keyframe); not a single software encoder for all. OpenH264 only as a fallback where no
+       hardware encoder works.
 
 12. ~~**Sound switch in the desktop app.**~~ done 2026-12-15 for the macOS menu ("Sound on iPad" / "Sound on
     This Computer", also between sessions); Linux and Windows when they get a menu. Where the sound plays (iPad / computer) can only be changed on

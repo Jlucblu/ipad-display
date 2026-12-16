@@ -1,14 +1,15 @@
 // Writes a sample of the host's video for decode-bench (client/tools/decode_bench.m): 10 s of a synthetic
 // desktop (scrolling text, a moving window, a full-screen change every 2.5 s) encoded the way the host
 // encodes (VideoToolbox, low-latency rate control, Constrained High, no reordering).
-// Run: host/macos/stream-sample.sh [kbit/s] [out]
+// Run: host/macos/stream-sample.sh [kbit/s] [out] [WxH]
 // File: "IPDS" · u16 width · u16 height · u16 len · SPS · u16 len · PPS · then per frame u32 len · u8 key · AVCC
 #import <Foundation/Foundation.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreText/CoreText.h>
 
-enum { W = 1664, H = 1248, FPS = 60, N = 600 };
+enum { FPS = 60, N = 600 };
+static int W = 1664, H = 1248; // the host's stream size on the iPad 4; a third argument WxH overrides
 static FILE *out;
 static BOOL wroteHeader;
 
@@ -75,6 +76,7 @@ static void draw(CGContextRef c, int i) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         int kbps = argc > 1 ? atoi(argv[1]) : 8000;
+        if (argc > 3) sscanf(argv[3], "%dx%d", &W, &H);
         out = fopen(argc > 2 ? argv[2] : "sample.ipds", "wb");
         if (!out) { perror("open"); return 1; }
         NSDictionary *spec = @{(__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl: @YES};
@@ -96,6 +98,7 @@ int main(int argc, char **argv) {
             CVPixelBufferLockBaseAddress(pb, 0);
             CGContextRef c = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(pb), W, H, 8, CVPixelBufferGetBytesPerRow(pb), cs,
                                                    kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+            CGContextScaleCTM(c, W / 1664.0, H / 1248.0); // the same picture at every size
             draw(c, i);
             CGContextRelease(c);
             CVPixelBufferUnlockBaseAddress(pb, 0);
