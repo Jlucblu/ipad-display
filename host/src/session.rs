@@ -367,6 +367,20 @@ impl Audio<'_> {
     }
 }
 
+/// The stream size for a client that prefers low latency: at most 1280×960 worth of pixels, the same
+/// aspect ratio, multiples of 16 (whole macroblocks). The iPad 4 decodes a 1664×1248 frame in ~14 ms and
+/// a 1280×960 one in ~10.5 ms (keyframes 33 → 16 ms; BACKLOG 10.1), at the cost of a softer picture.
+fn low_latency_size(w: u32, h: u32) -> (u32, u32) {
+    const MAX_PIXELS: f64 = 1280.0 * 960.0;
+    let px = w as f64 * h as f64;
+    if px <= MAX_PIXELS {
+        return (w, h);
+    }
+    let k = (MAX_PIXELS / px).sqrt();
+    let round16 = |v: f64| ((v / 16.0).floor() as u32 * 16).max(16);
+    (round16(w as f64 * k), round16(h as f64 * k))
+}
+
 fn send(w: &Mutex<Tx>, ty: u8, parts: &[&[u8]]) -> std::io::Result<()> {
     w.lock().unwrap().send(ty, parts)
 }
@@ -455,7 +469,10 @@ pub fn run(
     if hello.version != VERSION {
         bail!("incompatible protocol version {} (need {VERSION})", hello.version);
     }
-    let params = StreamParams { fps: base.fps.min(hello.max_fps.max(1) as u32), ..*base };
+    let mut params = StreamParams { fps: base.fps.min(hello.max_fps.max(1) as u32), ..*base };
+    if hello.low_latency {
+        (params.width, params.height) = low_latency_size(params.width, params.height);
+    }
 
     // one session at a time: USB takes over from Wi-Fi, otherwise the newcomer is told we are busy
     let _holding = match hub.claim(link, peer, cancel) {
@@ -493,7 +510,14 @@ pub fn run(
     pipe.sink.attach(tx);
     pipe.stream.request_keyframe(); // a reused pipeline re-sends its last image as a keyframe
     let (sink, stream): (&Sink, &dyn Stream) = (&pipe.sink, &*pipe.stream);
-    eprintln!("stream: {}x{} @ {} fps, {} kbit/s", params.width, params.height, params.fps, params.bitrate_kbps);
+    eprintln!(
+        "stream: {}x{} @ {} fps, {} kbit/s{}",
+        params.width,
+        params.height,
+        params.fps,
+        params.bitrate_kbps,
+        if hello.low_latency { " (low latency: the client asked for a smaller stream)" } else { "" }
+    );
 
     let (atx, arx) = sync_channel::<AudioPacket>(AUDIO_QUEUE_DEPTH);
     let audio = Audio { wanted: hello.wants_audio, mode: &AUDIO_SWITCH, tx: atx, capture: Mutex::new(None) };
@@ -1053,6 +1077,16 @@ fn reader_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_latency_stream_size() {
+        assert_eq!(low_latency_size(1664, 1248), (1280, 960)); // the iPad 4
+        assert_eq!(low_latency_size(1280, 960), (1280, 960));
+        assert_eq!(low_latency_size(1024, 768), (1024, 768)); // already small: kept
+        let (w, h) = low_latency_size(1920, 1080);
+        assert!(w % 16 == 0 && h % 16 == 0 && w * h <= 1280 * 960, "{w}x{h}");
+        assert!((w as f64 / h as f64 - 16.0 / 9.0).abs() < 0.03, "{w}x{h}");
+    }
 
     fn w(frames: u32, p95_ms: f64, dropped: u32) -> Window {
         Window { frames, p95_ms, dropped, acked: frames, pong_age_ms: 100.0, ..Default::default() }

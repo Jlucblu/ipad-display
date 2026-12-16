@@ -321,6 +321,29 @@ static uint32_t clientMs(void) { return (uint32_t)(uint64_t)(nowSec() * 1000.0);
     pthread_mutex_unlock(&_lock);
 }
 
+- (void)restartSession {
+    pthread_mutex_lock(&_lock);
+    int fd = _fd;
+    BOOL usb = _sessionUSB;
+    struct sockaddr_storage peer;
+    socklen_t pl = sizeof peer;
+    BOOL known = fd >= 0 && !usb && getpeername(fd, (struct sockaddr *)&peer, &pl) == 0;
+    if (fd >= 0 && usb) shutdown(fd, SHUT_RDWR); // the computer dials the cable again within a second
+    pthread_mutex_unlock(&_lock);
+    if (!known) return;
+    char ip[INET6_ADDRSTRLEN] = "";
+    uint16_t port = 0;
+    if (peer.ss_family == AF_INET6) {
+        inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&peer)->sin6_addr, ip, sizeof ip);
+        port = ntohs(((struct sockaddr_in6 *)&peer)->sin6_port);
+    } else {
+        inet_ntop(AF_INET, &((struct sockaddr_in *)&peer)->sin_addr, ip, sizeof ip);
+        port = ntohs(((struct sockaddr_in *)&peer)->sin_port);
+    }
+    [self log:[NSString stringWithFormat:@"restarting the session (low latency %@)", _lowLatency ? @"on" : @"off"]];
+    [self connectToHost:@(ip) port:port byUser:YES]; // takes the session over from the running one
+}
+
 - (void)pauseMedia {
     pthread_mutex_lock(&_keyLock);
     _paused = YES;
@@ -747,8 +770,9 @@ static BOOL isLoopbackPeer(int fd) {
     hello[6] = _maxFps;
     // UI language iOS picked for the app: the host sends stats in the same language
     hello[7] = [NSBundle.mainBundle.preferredLocalizations.firstObject hasPrefix:@"ru"] ? 1 : 0;
-    // flags: bit 0 — play system audio, bit 1 — Opus decoded here, bit 2 — recovery frames understood
-    hello[8] = (_audioEnabled ? 1 : 0) | 2 | 4;
+    // flags: bit 0 — play system audio, bit 1 — Opus decoded here, bit 2 — recovery frames understood,
+    // bit 3 — low latency preferred (a smaller stream)
+    hello[8] = (_audioEnabled ? 1 : 0) | 2 | 4 | (_lowLatency ? 8 : 0);
     [self send:C2H_HELLO payload:hello length:sizeof hello];
     _udpRetryAt = 0;
     if (secure) [self startUdpBeside:fd];

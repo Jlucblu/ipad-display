@@ -1,4 +1,5 @@
 #include "IPDIcons.h"
+#include <math.h>
 
 // iOS aborts on a corner larger than half the rectangle (a nearly empty battery is a thin sliver)
 static void roundRect(CGContextRef c, CGRect r, CGFloat radius) {
@@ -33,6 +34,33 @@ void ipd_icon_keyboard(CGContextRef c, CGFloat s, CGColorRef color) {
         for (int i = 0; i < 5; i++)
             CGContextAddRect(c, CGRectMake(0.15 * s + i * (k + gap), (0.31 + row * 0.15) * s, k, k));
     CGContextAddRect(c, CGRectMake(0.3 * s, 0.61 * s, 0.4 * s, k));
+    CGContextFillPath(c);
+}
+
+void ipd_icon_speed(CGContextRef c, CGFloat s, CGColorRef color) {
+    CGFloat cx = 0.5 * s, cy = 0.64 * s, r = 0.4 * s, lw = 0.07 * s;
+    CGContextSetStrokeColorWithColor(c, color);
+    CGContextSetFillColorWithColor(c, color);
+    CGContextSetLineWidth(c, lw);
+    CGContextSetLineCap(c, kCGLineCapRound);
+    // the dial: the upper half (y-down: angles grow clockwise, π is left, 1.5π up, 2π right)
+    CGContextAddArc(c, cx, cy, r, M_PI + 0.12, 2 * M_PI - 0.12, 0);
+    CGContextStrokePath(c);
+    // ticks at the left, the top and the right
+    for (int i = 0; i < 3; i++) {
+        double a = M_PI + 0.35 + i * (M_PI - 0.7) / 2;
+        CGContextMoveToPoint(c, cx + cos(a) * r * 0.78, cy + sin(a) * r * 0.78);
+        CGContextAddLineToPoint(c, cx + cos(a) * r * 0.62, cy + sin(a) * r * 0.62);
+    }
+    CGContextSetLineWidth(c, lw * 0.7);
+    CGContextStrokePath(c);
+    // the needle, far to the right
+    double a = 1.8 * M_PI;
+    CGContextSetLineWidth(c, lw);
+    CGContextMoveToPoint(c, cx, cy);
+    CGContextAddLineToPoint(c, cx + cos(a) * r * 0.85, cy + sin(a) * r * 0.85);
+    CGContextStrokePath(c);
+    CGContextAddEllipseInRect(c, CGRectMake(cx - 0.08 * s, cy - 0.08 * s, 0.16 * s, 0.16 * s));
     CGContextFillPath(c);
 }
 

@@ -8,7 +8,7 @@ Every message is `u32 BE length (type + payload)` · `u8 type` · payload. All i
 ## Client → host
 | Type | Name | Payload |
 |---|---|---|
-| 0x01 | HELLO | u16 version · u16 screen width px · u16 screen height px · u8 max fps · *optional: u8 language (1 = Russian, otherwise English) · u8 flags (bit 0 = plays audio, bit 1 = decodes Opus, bit 2 = takes recovery frames)* |
+| 0x01 | HELLO | u16 version · u16 screen width px · u16 screen height px · u8 max fps · *optional: u8 language (1 = Russian, otherwise English) · u8 flags (bit 0 = plays audio, bit 1 = decodes Opus, bit 2 = takes recovery frames, bit 3 = prefers low latency: the host sends a smaller stream, at most 1280×960 pixels, which the iPad 4 decodes ~4 ms faster)* |
 | 0x02 | FRAME_SHOWN | u32 frame_id — the frame was handed to the display layer · *optional: u32 client clock, ms, when it was (the same clock as POINTER's)* |
 | 0x03 | PONG | u64 — echo of the PING value |
 | 0x04 | KEYFRAME_REQ | *optional: u8 1 = the decoder was reset and needs a real keyframe* — a frame was lost (see Recovery frames) |

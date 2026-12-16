@@ -41,6 +41,8 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 @property (nonatomic) uint8_t maxFps;
 // Ask the host for system audio and play it (set before -start).
 @property (nonatomic) BOOL audioEnabled;
+// Ask the host for a smaller stream (HELLO flags bit 3): the iPad 4 decodes it faster. Read at each HELLO.
+@property (nonatomic) BOOL lowLatency;
 // Name other computers see while pairing.
 @property (nonatomic, copy) NSString *deviceName;
 
@@ -60,6 +62,9 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 - (void)connectToHost:(NSString *)host port:(uint16_t)port byUser:(BOOL)byUser;
 // End the current session.
 - (void)disconnect;
+// Starts the session with the same computer over again (a new HELLO, e.g. after lowLatency changed):
+// over Wi-Fi it dials the computer again, over USB the computer dials back by itself.
+- (void)restartSession;
 @property (nonatomic, readonly) BOOL connected;
 // Bonjour id (first 8 bytes of the key, hex) of the computer the session runs with; nil without one.
 @property (nonatomic, readonly) NSString *sessionHostId;

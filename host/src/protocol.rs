@@ -90,6 +90,8 @@ pub struct Hello {
     pub opus: bool,
     /// flags bit 2: the client takes recovery frames (FRAME flags bit 2) after a loss
     pub recovery: bool,
+    /// flags bit 3: the client prefers low latency to sharpness (a smaller stream decodes faster)
+    pub low_latency: bool,
 }
 
 impl Hello {
@@ -106,6 +108,7 @@ impl Hello {
             wants_audio: p.get(8).is_some_and(|f| f & 1 != 0),
             opus: p.get(8).is_some_and(|f| f & 2 != 0),
             recovery: p.get(8).is_some_and(|f| f & 4 != 0),
+            low_latency: p.get(8).is_some_and(|f| f & 8 != 0),
         })
     }
 }

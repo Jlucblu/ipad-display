@@ -6,6 +6,7 @@
 #import "IPDIcons.h"
 
 static NSString *const kStatsHiddenKey = @"statsHidden";
+static NSString *const kLowLatencyKey = @"lowLatency";
 #import "IPDSecure.h"
 
 static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the last Wi-Fi computer
@@ -79,6 +80,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     _client.screenHeight = (uint16_t)MIN(px.width, px.height);
     _client.maxFps = 60;
     _client.audioEnabled = YES;
+    _client.lowLatency = [NSUserDefaults.standardUserDefaults boolForKey:kLowLatencyKey];
     _client.deviceName = UIDevice.currentDevice.name;
     _mouse = [[IPDTouchMouse alloc] initWithView:self.view client:_client];
     __weak IPDViewController *weakSelf = self;
@@ -93,6 +95,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     _picker.onKeyboard = ^{ [weakSelf showKeyboard]; };
     _picker.statsShown = !_statsHidden;
     _picker.onStats = ^(BOOL shown) { [weakSelf setStatsShown:shown]; };
+    _picker.lowLatency = _client.lowLatency;
+    _picker.onLowLatency = ^(BOOL on) { [weakSelf setLowLatency:on]; };
     _keyboard = [[IPDKeyboard alloc] initWithClient:_client];
     [self.view addSubview:_keyboard];
     [self.view addSubview:_picker];
@@ -438,6 +442,14 @@ static const NSTimeInterval kBackgroundGrace = 30;
 - (void)ipdClientStats:(NSString *)stats {
     _statsText = stats.length ? stats : nil;
     [self showStats];
+}
+
+// The stream size is fixed for a session: a change starts it over with the same computer (the virtual
+// display stays; only capture restarts).
+- (void)setLowLatency:(BOOL)on {
+    [NSUserDefaults.standardUserDefaults setBool:on forKey:kLowLatencyKey];
+    _client.lowLatency = on;
+    if (_client.connected) [_client restartSession];
 }
 
 - (void)setStatsShown:(BOOL)shown {

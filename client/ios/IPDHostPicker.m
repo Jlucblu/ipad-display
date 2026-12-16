@@ -16,7 +16,7 @@ static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
 
 @implementation IPDHostPicker {
     UILabel *_title, *_message, *_hint;
-    UIButton *_keyboardButton, *_statsButton;
+    UIButton *_keyboardButton, *_statsButton, *_speedButton;
     UITableView *_table;
     NSNetServiceBrowser *_browser;
     NSMutableArray<NSNetService *> *_services;
@@ -53,6 +53,15 @@ static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
         _statsButton.accessibilityLabel = NSLocalizedString(@"Statistics", nil);
         [_statsButton addTarget:self action:@selector(statsTapped) forControlEvents:UIControlEventTouchUpInside];
         [self addSubview:_statsButton];
+        // lit: low latency (a smaller stream the iPad decodes faster, a softer picture); dim: full sharpness
+        UIImage *fast = iconImage(s, ^(CGContextRef c) { ipd_icon_speed(c, s, UIColor.whiteColor.CGColor); });
+        UIImage *sharp = iconImage(s, ^(CGContextRef c) { ipd_icon_speed(c, s, [UIColor colorWithWhite:1 alpha:0.35].CGColor); });
+        _speedButton = [UIButton buttonWithType:UIButtonTypeCustom];
+        [_speedButton setImage:sharp forState:UIControlStateNormal];
+        [_speedButton setImage:fast forState:UIControlStateSelected];
+        _speedButton.accessibilityLabel = NSLocalizedString(@"Low latency", nil);
+        [_speedButton addTarget:self action:@selector(speedTapped) forControlEvents:UIControlEventTouchUpInside];
+        [self addSubview:_speedButton];
 
         _message = [UILabel new];
         _message.textColor = UIColor.lightGrayColor;
@@ -82,8 +91,9 @@ static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height, m = 24;
     const CGFloat b = 44; // touch area of the icons, right-aligned with the title row
     _statsButton.frame = CGRectMake(w - m - b + 8, 13, b, b);
-    _keyboardButton.frame = CGRectMake(w - m - 2 * b, 13, b, b);
-    _title.frame = CGRectMake(m, 20, w - 2 * m - 2 * b, 30);
+    _speedButton.frame = CGRectMake(w - m - 2 * b + 8, 13, b, b);
+    _keyboardButton.frame = CGRectMake(w - m - 3 * b + 8, 13, b, b);
+    _title.frame = CGRectMake(m, 20, w - 2 * m - 3 * b, 30);
     _message.frame = CGRectMake(m, 54, w - 2 * m, 40);
     _hint.frame = CGRectMake(m, h - 36, w - 2 * m, 20);
     _table.frame = CGRectMake(0, 100, w, h - 100 - 44);
@@ -102,6 +112,18 @@ static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
 - (void)statsTapped {
     self.statsShown = !self.statsShown;
     if (self.onStats) self.onStats(self.statsShown);
+}
+
+- (void)setLowLatency:(BOOL)on {
+    _lowLatency = on;
+    _speedButton.selected = on;
+}
+
+- (void)speedTapped {
+    self.lowLatency = !self.lowLatency;
+    self.message = self.lowLatency ? NSLocalizedString(@"Low latency: a smaller picture the iPad decodes faster, a little softer.", nil)
+                                   : NSLocalizedString(@"Full sharpness: the largest picture the iPad can decode.", nil);
+    if (self.onLowLatency) self.onLowLatency(self.lowLatency);
 }
 
 - (void)keyboardTapped {

@@ -21,6 +21,9 @@
 "Switch" = "Переключить";
 "Keyboard" = "Клавиатура";
 "Statistics" = "Статистика";
+"Low latency" = "Минимальная задержка";
+"Low latency: a smaller picture the iPad decodes faster, a little softer." = "Минимальная задержка: картинка меньше, iPad декодирует её быстрее, чуть мягче.";
+"Full sharpness: the largest picture the iPad can decode." = "Максимальная чёткость: самая большая картинка, которую декодирует iPad.";
 "“%@” wants to show its screen here" = "«%@» хочет показывать свой экран здесь";
 "Switch from the current computer?" = "Переключиться с текущего компьютера?";
 "Stay" = "Остаться";

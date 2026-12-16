@@ -260,6 +260,12 @@
        scan and the panel. Odd: move → capture is 15 ms on USB in every second (56–58 fps) but 3–7 ms on
        Wi-Fi after the first seconds (16–18 ms at its start) — the largest part the host controls; find out
        why (SCK queue / frame pacing at a steady 60 fps? the TCP POINTER path?) before 10.2.
+       Decided 2026-12-16: USB is smooth enough, not worth it; latency on other hosts is judged by
+       measurements there.
+       **Low-latency switch** (2026-12-16, to check on the device): a speedometer icon in the iPad's panel
+       asks for a stream of at most 1280×960 (HELLO flags bit 3; ~4 ms less decode per frame, keyframes
+       33 → 16 ms, a softer picture). Remembered on the iPad; a change restarts the session with the same
+       computer (Wi-Fi: the iPad dials again; USB: the computer dials back).
     2. *USB: capture + encode is ~70% of the measured latency* (6 of 8.7 ms; transfer 1–2 ms). Capture at
        the stream size (1664×1248) instead of scaling from 2048×1536; slice encoding so the transfer starts
        before the frame is done; large frames (keyframes, full-screen changes) make the 17 ms tail.
