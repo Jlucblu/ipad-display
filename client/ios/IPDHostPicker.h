@@ -10,6 +10,8 @@
 @property (nonatomic, copy) void (^onLowLatency)(BOOL on); // the speedometer icon (top right) was toggled
 @property (nonatomic) BOOL lowLatency;                  // the speedometer icon is lit
 @property (nonatomic) BOOL connected;           // adds a "Disconnect" row and the keyboard icon
+@property (nonatomic) int sleepMinutes;         // the disconnect timer row: 0 off, else minutes
+@property (nonatomic, copy) void (^onSleepTimer)(int minutes); // the row was tapped (next choice)
 @property (nonatomic, copy) NSString *connectedName; // the computer of the running session: marked "Connected"
 @property (nonatomic, copy) NSString *message;  // status line under the title
 @property (nonatomic, copy) NSString *autoConnectName; // connect to this computer as soon as it appears

@@ -593,6 +593,12 @@ static BOOL isLoopbackPeer(int fd) {
         BOOL busy = _fd >= 0;
         BOOL same = _hasSessionHost && memcmp(_sessionHost, hostKey, 32) == 0;
         pthread_mutex_unlock(&_lock);
+        if (!busy && self.holdCable) {
+            [self log:@"cable refused: the disconnect timer ended the session"];
+            writeMsg(fd, C2H_BUSY, NULL, 0);
+            close(fd);
+            return;
+        }
         // the same computer over a cable just upgrades the link; another one asks first
         if (busy && !same) {
             BOOL take = [self respondsToSwitch] && [self ask:^(void (^reply)(BOOL)) {

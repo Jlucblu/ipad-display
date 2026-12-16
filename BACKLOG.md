@@ -3,6 +3,13 @@
 ## Done
 
 ### 2026-12-16
+- **Disconnect timer** (to check on the device). Menu row "Disconnect timer": off / 15 / 30 min / 1 / 2 h,
+  remembered. The period runs from the session start; a touch on the iPad or "Continue" starts it over (a
+  low-latency restart does not). When it is up an alert counts down 60 s with "Continue" and "Disconnect";
+  at 0 the session ends like "Disconnect" (no automatic return, no knock) and the client answers a cable
+  dial with BUSY, so the host leaves the cable alone and the iPad locks after its auto-lock time. Picking
+  a computer or coming back from the lock screen lets the cable in again. While the computer sleeps the
+  iPad is dark and locks anyway: no alert then. Logic in ios/IPDSleepTimer.c (tests/test_sleep.c).
 - **Wi-Fi pings back to 10/s during video** (to measure on the device). After the battery change (03:30, 4/s
   while frames flow) one-second silences rose from ~0–11 to 27, 51, 92, 119 an hour; at 06:55 a PONG came
   back 9.8 s late (packets queued for a dozing radio, not lost). The battery measurement showed no gain

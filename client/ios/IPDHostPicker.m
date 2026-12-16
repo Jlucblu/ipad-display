@@ -1,6 +1,7 @@
 #import "IPDHostPicker.h"
 #import "IPDSecure.h"
 #import "IPDIcons.h"
+#import "IPDSleepTimer.h"
 
 // An icon drawn by one of the IPDIcons functions, as a UIImage of s × s points.
 static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
@@ -126,6 +127,25 @@ static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
     if (self.onLowLatency) self.onLowLatency(self.lowLatency);
 }
 
+- (void)setSleepMinutes:(int)minutes {
+    _sleepMinutes = minutes;
+    [_table reloadData];
+}
+
+static NSString *sleepLabel(int minutes) {
+    if (minutes <= 0) return NSLocalizedString(@"Off", nil);
+    if (minutes % 60 == 0) return [NSString stringWithFormat:NSLocalizedString(@"%d h", nil), minutes / 60];
+    return [NSString stringWithFormat:NSLocalizedString(@"%d min", nil), minutes];
+}
+
+- (void)sleepTapped {
+    self.sleepMinutes = ipd_sleep_next_choice(self.sleepMinutes);
+    self.message = self.sleepMinutes
+        ? [NSString stringWithFormat:NSLocalizedString(@"After %@ the iPad asks whether to go on; with no answer in 60 s it disconnects and may lock.", nil), sleepLabel(self.sleepMinutes)]
+        : NSLocalizedString(@"Disconnect timer off.", nil);
+    if (self.onSleepTimer) self.onSleepTimer(self.sleepMinutes);
+}
+
 - (void)keyboardTapped {
     if (self.onKeyboard) self.onKeyboard();
 }
@@ -225,7 +245,7 @@ static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)t { return 2; }
 
 - (NSInteger)tableView:(UITableView *)t numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return self.connected ? 1 : 0; // Disconnect
+    if (section == 0) return self.connected ? 2 : 1; // the disconnect timer, Disconnect
     return MAX((NSInteger)_services.count, 1);
 }
 
@@ -235,7 +255,12 @@ static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
     c.textLabel.font = [UIFont systemFontOfSize:19];
     c.detailTextLabel.textColor = UIColor.grayColor;
     c.selectionStyle = UITableViewCellSelectionStyleDefault;
-    if (ip.section == 0) {
+    if (ip.section == 0 && ip.row == 0) {
+        c.textLabel.text = NSLocalizedString(@"Disconnect timer", nil);
+        c.textLabel.textColor = UIColor.whiteColor;
+        c.detailTextLabel.text = sleepLabel(self.sleepMinutes);
+        c.detailTextLabel.textColor = self.sleepMinutes ? [UIColor colorWithRed:0.3 green:0.85 blue:0.45 alpha:1] : UIColor.grayColor;
+    } else if (ip.section == 0) {
         c.textLabel.text = NSLocalizedString(@"Disconnect", nil);
         c.textLabel.textColor = [UIColor colorWithRed:1 green:0.4 blue:0.4 alpha:1];
         c.detailTextLabel.text = nil;
@@ -260,6 +285,10 @@ static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
 
 - (void)tableView:(UITableView *)t didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [t deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section == 0 && ip.row == 0) {
+        [self sleepTapped];
+        return;
+    }
     if (ip.section == 0) {
         if (self.onDisconnect) self.onDisconnect();
         return;

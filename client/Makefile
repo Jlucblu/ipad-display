@@ -6,7 +6,7 @@ CFLAGS  := -fobjc-arc -O2 -g -Wall -Wno-unused-parameter -Icommon -I../third_par
 MONO    := ../third_party/monocypher
 DEPS    := common/IPDClient.m common/IPDClient.h common/IPDAudioPlayer.m common/IPDAudioPlayer.h \
            common/IPDSecure.m common/IPDSecure.h common/IPDReassembly.c common/IPDReassembly.h \
-           common/IPDInput.c common/IPDInput.h common/IPDAudioDecode.c common/IPDAudioDecode.h common/IPDJitter.c common/IPDDial.c common/IPDJitter.h $(MONO)/monocypher.c
+           common/IPDInput.c common/IPDInput.h common/IPDAudioDecode.c common/IPDAudioDecode.h common/IPDJitter.c common/IPDDial.c common/IPDJitter.h ios/IPDSleepTimer.c ios/IPDSleepTimer.h $(MONO)/monocypher.c
 APP     := $(BUILD)/ios/Payload/IPadDisplay.app
 
 all: ios viewer
@@ -41,7 +41,7 @@ $(ICON_STAMP): ios/icon/make_icon.swift
 
 $(APP)/IPadDisplay: ios/main.m ios/IPDTouchMouse.m ios/IPDTouchMouse.h ios/IPDHostPicker.m ios/IPDHostPicker.h ios/IPDKeyboard.m ios/IPDKeyboard.h ios/IPDIcons.c ios/IPDIcons.h $(DEPS) $(BUILD)/ios/libopus.a
 	@mkdir -p $(APP)
-	$(CC) $(IOS_T) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m ios/IPDHostPicker.m ios/IPDKeyboard.m ios/IPDIcons.c common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c common/IPDInput.c common/IPDAudioDecode.c common/IPDJitter.c common/IPDDial.c $(MONO)/monocypher.c $(BUILD)/ios/libopus.a -o $@ \
+	$(CC) $(IOS_T) $(CFLAGS) -Iios ios/main.m ios/IPDTouchMouse.m ios/IPDHostPicker.m ios/IPDKeyboard.m ios/IPDIcons.c ios/IPDSleepTimer.c common/IPDClient.m common/IPDAudioPlayer.m common/IPDSecure.m common/IPDReassembly.c common/IPDInput.c common/IPDAudioDecode.c common/IPDJitter.c common/IPDDial.c $(MONO)/monocypher.c $(BUILD)/ios/libopus.a -o $@ \
 		-framework UIKit -framework Foundation -framework AVFoundation -framework CoreMedia -framework QuartzCore -framework CoreGraphics -framework AudioToolbox
 
 $(APP)/Info.plist: ios/Info.plist
@@ -95,7 +95,7 @@ $(BUILD)/ipd-viewer: macos-viewer/main.m $(DEPS) $(BUILD)/mac/libopus.a
 # --- tests (on the Mac, under AddressSanitizer + UBSan; ASan reports exit with 86) ---
 TEST_FLAGS := -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Icommon -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-test: $(BUILD)/test_reassembly $(BUILD)/test_input $(BUILD)/test_seal $(BUILD)/test_audio $(BUILD)/test_jitter $(BUILD)/test_icons $(BUILD)/test_dial
+test: $(BUILD)/test_reassembly $(BUILD)/test_input $(BUILD)/test_seal $(BUILD)/test_audio $(BUILD)/test_jitter $(BUILD)/test_icons $(BUILD)/test_dial $(BUILD)/test_sleep
 	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_reassembly $(T)
 	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_input
 	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_audio
@@ -103,6 +103,7 @@ test: $(BUILD)/test_reassembly $(BUILD)/test_input $(BUILD)/test_seal $(BUILD)/t
 	$(BUILD)/test_seal
 	$(BUILD)/test_icons
 	$(BUILD)/test_dial
+	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_sleep
 
 $(BUILD)/test_seal: tests/test_seal.m common/IPDSecure.m common/IPDSecure.h
 	@mkdir -p $(BUILD)
@@ -115,6 +116,10 @@ $(BUILD)/test_audio: tests/test_audio.c common/IPDAudioDecode.c common/IPDAudioD
 $(BUILD)/test_dial: tests/test_dial.c common/IPDDial.c common/IPDDial.h
 	@mkdir -p $(BUILD)
 	$(CC) -std=c11 -O1 -g -Wall -Icommon tests/test_dial.c common/IPDDial.c -o $@
+
+$(BUILD)/test_sleep: tests/test_sleep.c ios/IPDSleepTimer.c ios/IPDSleepTimer.h
+	@mkdir -p $(BUILD)
+	$(CC) $(TEST_FLAGS) -Iios tests/test_sleep.c ios/IPDSleepTimer.c -o $@
 
 $(BUILD)/test_icons: tests/test_icons.c ios/IPDIcons.c ios/IPDIcons.h
 	@mkdir -p $(BUILD)

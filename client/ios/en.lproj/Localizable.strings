@@ -30,3 +30,12 @@
 "“%@” wants to show its screen here" = "“%@” wants to show its screen here";
 "Switch from the current computer?" = "Switch from the current computer?";
 "Stay" = "Stay";
+"Disconnect timer" = "Disconnect timer";
+"Off" = "Off";
+"%d h" = "%d h";
+"%d min" = "%d min";
+"After %@ the iPad asks whether to go on; with no answer in 60 s it disconnects and may lock." = "After %@ the iPad asks whether to go on; with no answer in 60 s it disconnects and may lock.";
+"Disconnect timer off." = "Disconnect timer off.";
+"The broadcast will be disconnected in %d s." = "The broadcast will be disconnected in %d s.";
+"Continue" = "Continue";
+"Disconnect now" = "Disconnect";

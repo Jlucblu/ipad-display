@@ -4,9 +4,11 @@
 #import "IPDHostPicker.h"
 #import "IPDKeyboard.h"
 #import "IPDIcons.h"
+#import "IPDSleepTimer.h"
 
 static NSString *const kStatsHiddenKey = @"statsHidden";
 static NSString *const kLowLatencyKey = @"lowLatency";
+static NSString *const kSleepMinutesKey = @"sleepMinutes"; // the disconnect timer, 0 = off
 #import "IPDSecure.h"
 
 static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the last Wi-Fi computer
@@ -50,6 +52,10 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     BOOL _inBackground;
     UIBackgroundTaskIdentifier _bgTask; // keeps the session through a short trip to the background
     NSUInteger _bgEpoch;    // counts trips to the background, so a timer from an earlier one does nothing
+    int _sleepMinutes;      // the disconnect timer (menu), 0 = off
+    NSDate *_sleepFrom;     // its period runs from here: the session start, a touch, "Continue"
+    NSTimer *_sleepTimer;   // one shot at the warning, then once a second through the countdown
+    UIAlertController *_sleepAlert;
 }
 
 - (void)loadView {
@@ -100,6 +106,9 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     _picker.onStats = ^(BOOL shown) { [weakSelf setStatsShown:shown]; };
     _picker.lowLatency = _client.lowLatency;
     _picker.onLowLatency = ^(BOOL on) { [weakSelf setLowLatency:on]; };
+    _sleepMinutes = (int)[NSUserDefaults.standardUserDefaults integerForKey:kSleepMinutesKey];
+    _picker.sleepMinutes = _sleepMinutes;
+    _picker.onSleepTimer = ^(int minutes) { [weakSelf setSleepMinutes:minutes]; };
     _keyboard = [[IPDKeyboard alloc] initWithClient:_client];
     [self.view addSubview:_keyboard];
     [self.view addSubview:_picker];
@@ -192,6 +201,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
 - (void)willEnterForeground {
     _inBackground = NO;
     _bgEpoch++;
+    _client.holdCable = NO; // back from the lock screen: a cable plugged in again may connect
     [self endBackgroundTask];
     [_client resume];
     [_client resumeMedia];
@@ -333,6 +343,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
     }
     _userDisconnected = NO;
     _userConnecting = YES;
+    _client.holdCable = NO;
     [self updateAdvert];
     [NSUserDefaults.standardUserDefaults setObject:name forKey:kLastHostKey];
     _picker.message = [NSString stringWithFormat:NSLocalizedString(@"Connecting to %@…", nil), name];
@@ -448,11 +459,14 @@ static const NSTimeInterval kBackgroundGrace = 30;
         [self setRetrying:NO];
         UIApplication.sharedApplication.idleTimerDisabled = !_dark; // a monitor does not lock by itself
         if (_modeToast) { [self showToast:_modeToast]; _modeToast = nil; }
+        if (!_restartUntil || !_sleepFrom) _sleepFrom = [NSDate date]; // a low-latency restart keeps the period
         _restartUntil = nil;
+        [self armSleepTimer];
         return;
     }
     _picker.connected = NO;
     _picker.connectedName = nil;
+    [self armSleepTimer]; // no session: off, and the countdown alert goes away
     [self setRetrying:YES];
     // no session: the screen may sleep (auto-lock); the automatic return still runs while it is on
     UIApplication.sharedApplication.idleTimerDisabled = NO;
@@ -493,6 +507,86 @@ static const NSTimeInterval kBackgroundGrace = 30;
     }
 }
 
+#pragma mark - disconnect timer
+
+- (void)setSleepMinutes:(int)minutes {
+    _sleepMinutes = minutes;
+    [NSUserDefaults.standardUserDefaults setInteger:minutes forKey:kSleepMinutesKey];
+    _sleepFrom = [NSDate date];
+    [self armSleepTimer];
+}
+
+// Looks where the timer stands and schedules the next look: the warning, a countdown tick, or the end.
+- (void)armSleepTimer {
+    [_sleepTimer invalidate];
+    _sleepTimer = nil;
+    int left = 0;
+    IPDSleepPhase phase = _client.connected && _sleepFrom
+        ? ipd_sleep_phase(_sleepMinutes, _sleepFrom.timeIntervalSinceReferenceDate, NSDate.timeIntervalSinceReferenceDate, &left)
+        : IPD_SLEEP_OFF;
+    if (phase == IPD_SLEEP_WARNING && _dark) {
+        // the computer sleeps and the iPad is dark: it locks by itself after its auto-lock time
+        _sleepFrom = [NSDate date];
+        phase = ipd_sleep_phase(_sleepMinutes, _sleepFrom.timeIntervalSinceReferenceDate, NSDate.timeIntervalSinceReferenceDate, &left);
+    }
+    if (phase != IPD_SLEEP_WARNING) [self dismissSleepAlert];
+    if (phase == IPD_SLEEP_OFF) return;
+    if (phase == IPD_SLEEP_EXPIRED) { [self sleepTimerDisconnect]; return; }
+    if (phase == IPD_SLEEP_WARNING) [self showSleepAlert:left];
+    __weak IPDViewController *weakSelf = self;
+    _sleepTimer = [NSTimer scheduledTimerWithTimeInterval:phase == IPD_SLEEP_WARNING ? 1 : left repeats:NO
+                                                    block:^(NSTimer *t) { [weakSelf armSleepTimer]; }];
+    if (phase == IPD_SLEEP_WAITING) _sleepTimer.tolerance = 5; // lets iOS group the wake-up with others
+}
+
+- (NSString *)sleepAlertText:(int)left {
+    return [NSString stringWithFormat:NSLocalizedString(@"The broadcast will be disconnected in %d s.", nil), left];
+}
+
+- (void)showSleepAlert:(int)left {
+    if (_sleepAlert && self.presentedViewController == _sleepAlert) { _sleepAlert.message = [self sleepAlertText:left]; return; }
+    _sleepAlert = nil; // dismissed from elsewhere
+    if (self.presentedViewController) return; // another question is open: the countdown runs on without the alert
+    [self leaveDark];
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:NSLocalizedString(@"Disconnect timer", nil)
+                                                               message:[self sleepAlertText:left]
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    __weak IPDViewController *weakSelf = self;
+    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Continue", nil) style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
+        IPDViewController *s = weakSelf;
+        if (!s) return;
+        s->_sleepAlert = nil;
+        s->_sleepFrom = [NSDate date];
+        [s->_client log:@"disconnect timer: continued"];
+        [s armSleepTimer];
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Disconnect now", nil) style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+        IPDViewController *s = weakSelf;
+        if (!s) return;
+        s->_sleepAlert = nil;
+        [s sleepTimerDisconnect];
+    }]];
+    _sleepAlert = a;
+    [self presentViewController:a animated:YES completion:nil];
+}
+
+- (void)dismissSleepAlert {
+    if (!_sleepAlert) return;
+    if (self.presentedViewController == _sleepAlert) [self dismissViewControllerAnimated:YES completion:nil];
+    _sleepAlert = nil;
+}
+
+// Ends the session like "Disconnect" and keeps the cable from bringing it back, so the iPad can lock.
+- (void)sleepTimerDisconnect {
+    [_sleepTimer invalidate];
+    _sleepTimer = nil;
+    [self dismissSleepAlert];
+    _sleepFrom = nil;
+    [_client log:@"disconnect timer: session ended so the iPad can lock"];
+    _client.holdCable = YES;
+    [self disconnect];
+}
+
 - (void)setStatsShown:(BOOL)shown {
     _statsHidden = !shown;
     [NSUserDefaults.standardUserDefaults setBool:_statsHidden forKey:kStatsHiddenKey];
@@ -526,6 +620,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    if (_sleepFrom && !_sleepAlert) _sleepFrom = [NSDate date]; // someone is using the iPad: the period starts over
     // a tap outside the open picker closes it while a session runs
     if (!_picker.hidden && _client.connected && ![_picker pointInside:[touches.anyObject locationInView:_picker] withEvent:event]) {
         _picker.hidden = YES;
