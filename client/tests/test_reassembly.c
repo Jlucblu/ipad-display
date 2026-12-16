@@ -572,6 +572,23 @@ static void n7_silence_is_not_loss(void) {
     freeClient(c);
 }
 
+// N9: the session starts (UDP open) well before video does (the host makes the virtual display: ~2 s);
+// the first keyframe, 60 datagrams, is not "datagrams but no frame shown" (it was, at every start). Same
+// after a long static screen.
+static void n9_late_start_is_not_a_stall(void) {
+    Client *c = newClient(100);
+    size_t big = 60 * IPD_UDP_CHUNK;
+    double t = sendFrame(c, 1, true, big, 102.0, dropNone, NULL);
+    tickTo(c, t + 0.01);
+    CHECK(indexOfDelivered(c, 1) >= 0, "first keyframe not shown");
+    t = sendFrame(c, 2, false, P_LEN, t + FPS_DT, dropNone, NULL);
+    t = sendFrame(c, 3, true, big, t + 5.0, dropNone, NULL); // after 5 s of a static screen
+    tickTo(c, t + 0.01);
+    CHECK(indexOfDelivered(c, 3) >= 0, "keyframe after the pause not shown");
+    CHECK(c->logs == 0, "%d log lines (last: %s)", c->logs, c->lastLog);
+    freeClient(c);
+}
+
 // N8: the decoder gate alone (TCP path, failed display layer) limits its requests too.
 static void n8_keywait_rate_limit(void) {
     IPDKeyWait w = {.waiting = true};
@@ -839,6 +856,7 @@ static const Test tests[] = {
     {"n6_lost_keyframe_is_requested_again", n6_lost_keyframe_is_requested_again},
     {"n7_silence_is_not_loss", n7_silence_is_not_loss},
     {"n8_keywait_rate_limit", n8_keywait_rate_limit},
+    {"n9_late_start_is_not_a_stall", n9_late_start_is_not_a_stall},
     {"l1_recovery_frame_ends_the_wait", l1_recovery_frame_ends_the_wait},
     {"l2_recovery_frame_jumps_over_gap", l2_recovery_frame_jumps_over_gap},
     {"l3_reset_decoder_needs_a_keyframe", l3_reset_decoder_needs_a_keyframe},

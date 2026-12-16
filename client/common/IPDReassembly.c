@@ -35,6 +35,7 @@ struct IPDReasm {
     bool haveNext;
     uint32_t next;
     double nextSince, lastDelivered, lastResync;
+    double videoSince; // the first video datagram since a frame last went to the screen
     uint32_t videoSeen; // video datagrams since the last frame went to the screen
     bool waitKey;       // a frame was lost: only a keyframe (and the frames after it) may follow
     double lastRequest;
@@ -126,12 +127,14 @@ static bool keyPendingBefore(const IPDReasm *r, uint32_t id) {
 void ipd_reasm_datagram(IPDReasm *r, const uint8_t *b, size_t bl, double t) {
     if (!b || bl == 0) return;
     if (!((b[0] == 1 && bl > 14) || (b[0] == 2 && bl > 16))) return;
-    r->videoSeen++;
     r->videoSinceRequest = true;
     uint32_t id = rd32(b + 1), length = rd32(b + 10);
     uint16_t idx = rd16(b + 5), count = rd16(b + 7);
     uint8_t flags = b[9];
     if (r->haveNext && (int32_t)(id - r->next) < 0) return; // older than what was shown
+    // the watchdog counts video still to show (a late parity of a shown frame is not), from its first datagram:
+    // not from the session start (the virtual display takes ~2 s) or across a static screen
+    if (r->videoSeen++ == 0) r->videoSince = t;
     if (!count || count > IPD_UDP_MAX_CHUNKS || idx >= count) return;
     // the length must need exactly `count` chunks
     if (length > (uint32_t)count * IPD_UDP_CHUNK || (count > 1 && length <= (uint32_t)(count - 1) * IPD_UDP_CHUNK)) return;
@@ -247,7 +250,7 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
         bool have = s->used && s->frameId == r->next;
         double patience = have && restartPoint(s->flags) ? kKeyGiveUpAfter : kGiveUpAfter;
         if (t - r->nextSince > patience) {
-            say(r, "UDP frame %u lost — waiting for a keyframe", r->next);
+            say(r, "UDP frame %u lost — waiting for a recovery frame or keyframe", r->next);
             if (have) slotFree(s);
             r->next++;
             r->nextSince = t;
@@ -264,11 +267,11 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
     if (waiting(r) && !keyPending && r->videoSinceRequest) requestKeyframe(r, t);
 
     // watchdog: video keeps arriving but nothing reached the screen for a second
-    if (r->videoSeen > 30 && t - r->lastDelivered > 1.0 && t - r->lastResync > 1.0) {
+    if (r->videoSeen > 30 && t - r->videoSince > 1.0 && t - r->lastResync > 1.0) {
         int used = 0;
         for (int i = 0; i < IPD_UDP_SLOTS; i++) if (slots[i].used) used++;
         say(r, "UDP: %u datagrams but no frame shown for %.1f s (next %u, %d slots%s)",
-            r->videoSeen, t - r->lastDelivered, r->next, used, waiting(r) ? ", waiting for a keyframe" : " — resync");
+            r->videoSeen, t - r->videoSince, r->next, used, waiting(r) ? ", waiting for a keyframe" : " — resync");
         if (!waiting(r)) { // should not happen: start over from the next keyframe
             for (int i = 0; i < IPD_UDP_SLOTS; i++) slotFree(&slots[i]);
             r->haveNext = false;
