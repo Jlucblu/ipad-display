@@ -88,12 +88,13 @@ $(BUILD)/ipd-viewer: macos-viewer/main.m $(DEPS) $(BUILD)/mac/libopus.a
 # --- tests (on the Mac, under AddressSanitizer + UBSan; ASan reports exit with 86) ---
 TEST_FLAGS := -std=c11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Icommon -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
 
-test: $(BUILD)/test_reassembly $(BUILD)/test_input $(BUILD)/test_seal $(BUILD)/test_audio $(BUILD)/test_jitter
+test: $(BUILD)/test_reassembly $(BUILD)/test_input $(BUILD)/test_seal $(BUILD)/test_audio $(BUILD)/test_jitter $(BUILD)/test_icons
 	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_reassembly $(T)
 	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_input
 	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_audio
 	ASAN_OPTIONS=exitcode=86:detect_leaks=0 $(BUILD)/test_jitter
 	$(BUILD)/test_seal
+	$(BUILD)/test_icons
 
 $(BUILD)/test_seal: tests/test_seal.m common/IPDSecure.m common/IPDSecure.h
 	@mkdir -p $(BUILD)
@@ -102,6 +103,10 @@ $(BUILD)/test_seal: tests/test_seal.m common/IPDSecure.m common/IPDSecure.h
 $(BUILD)/test_audio: tests/test_audio.c common/IPDAudioDecode.c common/IPDAudioDecode.h $(BUILD)/mac/libopus.a
 	@mkdir -p $(BUILD)
 	$(CC) $(TEST_FLAGS) -I$(OPUS)/include tests/test_audio.c common/IPDAudioDecode.c $(BUILD)/mac/libopus.a -o $@
+
+$(BUILD)/test_icons: tests/test_icons.c ios/IPDIcons.c ios/IPDIcons.h
+	@mkdir -p $(BUILD)
+	$(CC) -std=c11 -O1 -g -Wall -Iios tests/test_icons.c ios/IPDIcons.c -framework CoreGraphics -o $@
 
 $(BUILD)/test_jitter: tests/test_jitter.c common/IPDJitter.c common/IPDJitter.h
 	@mkdir -p $(BUILD)

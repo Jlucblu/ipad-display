@@ -1,6 +1,10 @@
 #include "IPDIcons.h"
 
+// iOS aborts on a corner larger than half the rectangle (a nearly empty battery is a thin sliver)
 static void roundRect(CGContextRef c, CGRect r, CGFloat radius) {
+    CGFloat most = (r.size.width < r.size.height ? r.size.width : r.size.height) / 2;
+    if (radius > most) radius = most;
+    if (radius < 0) radius = 0;
     CGPathRef p = CGPathCreateWithRoundedRect(r, radius, radius, NULL);
     CGContextAddPath(c, p);
     CGPathRelease(p);
