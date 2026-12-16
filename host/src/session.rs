@@ -44,8 +44,39 @@ use std::time::Duration;
 const QUEUE_DEPTH: usize = 3;
 /// ~5 ms per packet: about 0.3 s of slack before audio is dropped.
 const AUDIO_QUEUE_DEPTH: usize = 64;
-/// Frequent tiny pings keep the iPad's Wi-Fi radio from dozing between frames (and keep RTT fresh).
-const PING_INTERVAL_US: u64 = 100_000;
+/// When to ping the client. Over Wi-Fi tiny pings keep the iPad's radio from dozing (a dozing radio
+/// delays the next frame by up to its wake interval), but only when nothing else went out: frames and
+/// audio keep it awake as well, so while they flow a ping only refreshes the RTT and proves the link (the
+/// silence gate wants a PONG within 1 s). Over USB there is no radio: a ping now and then is enough.
+/// Every ping costs the iPad a wake-up and a PONG (backlog 9, 10.3).
+#[derive(Clone, Copy, Debug)]
+struct PingPlan {
+    /// ping when nothing went out for this long (Wi-Fi), 0 = never just for that (USB)
+    keep_awake_us: u64,
+    /// ping at least this often anyway
+    every_us: u64,
+    last_ping_us: u64,
+}
+
+impl PingPlan {
+    fn wifi() -> Self {
+        PingPlan { keep_awake_us: 100_000, every_us: 250_000, last_ping_us: 0 }
+    }
+    fn usb() -> Self {
+        PingPlan { keep_awake_us: 0, every_us: 500_000, last_ping_us: 0 }
+    }
+    /// `last_media_us`: when a frame or an audio packet last went to the client.
+    fn due(&self, now_us: u64, last_media_us: u64) -> bool {
+        let since_ping = now_us.saturating_sub(self.last_ping_us);
+        if since_ping >= self.every_us {
+            return true;
+        }
+        self.keep_awake_us > 0 && since_ping >= self.keep_awake_us && now_us.saturating_sub(last_media_us) >= self.keep_awake_us
+    }
+    fn sent(&mut self, now_us: u64) {
+        self.last_ping_us = now_us;
+    }
+}
 
 /// Adaptive bitrate: back off fast when frames pile up, creep back up when the link is calm.
 /// Over USB the link never congests, so it simply stays at the maximum.
@@ -237,6 +268,8 @@ struct Stats {
     ltr_acks: Vec<i64>,
     /// audio bytes sent in this window (the host log shows the real audio bitrate)
     audio_bytes: u64,
+    /// when a frame or an audio packet last went to the client (pings fill only the gaps)
+    last_media_us: u64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -723,7 +756,13 @@ fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool, udp:
             Some(e) => e.push(&pkt.pcm),
             None => vec![pkt.pcm],
         };
-        stats.lock().unwrap().audio_bytes += packets.iter().map(|p| p.len() as u64).sum::<u64>();
+        {
+            let mut s = stats.lock().unwrap();
+            s.audio_bytes += packets.iter().map(|p| p.len() as u64).sum::<u64>();
+            if !packets.is_empty() {
+                s.last_media_us = now_us();
+            }
+        }
         for p in packets {
             let mut u = udp.lock().unwrap();
             match u.as_mut() {
@@ -756,9 +795,9 @@ fn writer_loop(
     let mut udp_sock: Option<std::net::UdpSocket> = None; // paced sending happens outside the lock
     let mut frame_id: u32 = 0;
     let mut waiting_key = true;
-    let mut next_ping = 0u64;
     let mut next_report = now_us() + 1_000_000;
     let wifi = stats.lock().unwrap().link == "Wi-Fi";
+    let mut ping = if wifi { PingPlan::wifi() } else { PingPlan::usb() };
     let t_start = std::time::Instant::now();
     let mut first_frame = true;
     let mut rate = if wifi { RateControl::for_wifi(p.bitrate_kbps.min(wifi_kbps)) } else { RateControl::new(p.bitrate_kbps) };
@@ -792,10 +831,10 @@ fn writer_loop(
             eprintln!("audio mode: {m:?}");
             send(w, h2c::AUDIO_STATE, &[&[m as u8]])?;
         }
-        if now >= next_ping {
-            send(
-                    w, h2c::PING, &[&now.to_be_bytes()])?;
-            next_ping = now + PING_INTERVAL_US;
+        let last_media = stats.lock().unwrap().last_media_us;
+        if ping.due(now, last_media) {
+            send(w, h2c::PING, &[&now.to_be_bytes()])?;
+            ping.sent(now);
         }
         if wifi {
             let last_pong = stats.lock().unwrap().last_pong_us;
@@ -903,6 +942,7 @@ fn writer_loop(
                     s.encode.push(now_us().saturating_sub(capture_us));
                     s.frames += 1;
                     s.bytes += data.len() as u64;
+                    s.last_media_us = now_us();
                 }
                 let prepared = {
                     let mut u = udp.lock().unwrap();
@@ -1084,6 +1124,39 @@ fn reader_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wi-Fi: 10 pings a second on a still screen (the radio must not doze), 4 while frames or audio flow.
+    #[test]
+    fn wifi_pings_fill_the_gaps() {
+        let count = |media_every_us: Option<u64>| {
+            let mut p = PingPlan::wifi();
+            let (mut n, mut last_media) = (0, 0);
+            for t in (1_000_000..2_000_000u64).step_by(1_000) {
+                if let Some(e) = media_every_us {
+                    if t % e == 0 {
+                        last_media = t;
+                    }
+                }
+                if p.due(t, last_media) {
+                    p.sent(t);
+                    n += 1;
+                }
+            }
+            n
+        };
+        assert_eq!(count(None), 10); // still screen, audio on the computer
+        assert_eq!(count(Some(10_000)), 4); // audio every 10 ms
+        assert_eq!(count(Some(40_000)), 4); // 25 fps
+        let slow = count(Some(200_000)); // 5 fps: the gaps between frames get a ping each
+        assert!((5..=10).contains(&slow), "{slow}");
+    }
+
+    #[test]
+    fn usb_pings_twice_a_second() {
+        let mut p = PingPlan::usb();
+        let n = (1_000_000..3_000_000u64).step_by(1_000).filter(|&t| p.due(t, 0) && { p.sent(t); true }).count();
+        assert_eq!(n, 4);
+    }
 
     #[test]
     fn the_overlay_shows_the_stream_size_after_the_transport() {

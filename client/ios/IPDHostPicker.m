@@ -143,6 +143,16 @@ static UIImage *iconImage(CGFloat s, void (^draw)(CGContextRef c)) {
 
 #pragma mark - Bonjour
 
+// Bonjour browsing only while the panel is on screen: during a session nothing reads the list, and the
+// search keeps the iPad's radio busy (backlog 9). Opening the panel lists the computers again in ~1 s.
+- (void)setHidden:(BOOL)hidden {
+    if (hidden == self.hidden) return;
+    [super setHidden:hidden];
+    if (!self.foreground) return;
+    if (hidden) [self stopBrowsing];
+    else [self startBrowsing];
+}
+
 - (void)startBrowsing {
     [self stopBrowsing];
     _browser = [NSNetServiceBrowser new];

@@ -235,6 +235,14 @@
      loop 100 ms; capture tick timer every 50 ms (`IPDStream tick`, also while the display lingers);
      HiDPI mode check every 1 s while a virtual display exists.
    - *Safety net:* a Bonjour look (2–3 s) every 4 s for up to 10 minutes after a lost Wi-Fi session.
+   **Done 2026-12-16 (to measure on the device):** the iPad's screen may sleep when no session runs
+   (auto-lock; during a session it stays on, as before); the 3 s return timer runs only while
+   disconnected; Bonjour browsing only while the panel is on screen; pings (10.3): over USB twice a
+   second, over Wi-Fi 10/s only on a still screen (the radio must not doze) and 4/s while frames or
+   audio flow. Measured before: the host idles at ~0.1 % CPU and ~1–1.5 wake-ups/s (the 300 ms usbmuxd
+   poll is not worth changing); in a USB session ~6 % CPU, 12–18 wake-ups/s. The iPad on battery with
+   the panel showing and no session: 580–680 mA (the screen); FRAME_SHOWN per frame stays (latency and
+   long-term references need it).
    Ideas: let the iPad screen sleep when no session runs; pings every 250–500 ms on USB (only Wi-Fi needs
    them to keep the radio up) and an adaptive rate on Wi-Fi; event-driven USB detection; stop the 3 s timer
    while connected; FRAME_SHOWN batched or every Nth frame.

@@ -13,6 +13,8 @@
 @property (nonatomic, copy) NSString *connectedName; // the computer of the running session: marked "Connected"
 @property (nonatomic, copy) NSString *message;  // status line under the title
 @property (nonatomic, copy) NSString *autoConnectName; // connect to this computer as soon as it appears
+// The app is in front: the panel browses whenever it is shown (set by the app on background / foreground).
+@property (nonatomic) BOOL foreground;
 - (void)startBrowsing;
 // Connects (as automatic) to autoConnectName if that computer is already listed and resolved.
 - (void)autoConnectIfVisible;
