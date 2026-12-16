@@ -196,7 +196,7 @@ fn run(args: Args) -> Result<()> {
             sc.spawn(move || knock::safety_net(hub_ref));
             sc.spawn(move || {
                 for c in listener.incoming().flatten() {
-                    let peer = c.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+                    let peer = c.peer_addr().map(|a| a.to_string()).unwrap_or_default(); // with the port: the iPad logs it too
                     sc.spawn(move || {
                         eprintln!("iPad connecting over Wi-Fi from {peer}");
                         if let Err(e) = run_session(Box::new(c), hub::Link::Net) {

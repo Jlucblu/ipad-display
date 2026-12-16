@@ -65,6 +65,8 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 // Starts the session with the same computer over again (a new HELLO, e.g. after lowLatency changed):
 // over Wi-Fi it dials the computer again, over USB the computer dials back by itself.
 - (void)restartSession;
+// Removes the image kept by a restart (the restarted session did not come back).
+- (void)clearPicture;
 @property (nonatomic, readonly) BOOL connected;
 // Bonjour id (first 8 bytes of the key, hex) of the computer the session runs with; nil without one.
 @property (nonatomic, readonly) NSString *sessionHostId;

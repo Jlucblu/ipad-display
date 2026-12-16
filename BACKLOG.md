@@ -3,6 +3,15 @@
 ## Done
 
 ### 2026-12-16
+- **Client: the picture stays while the low-latency switch restarts a session** (to check on the device). The
+  picker was not the flash on the Mac over the cable: the ending session cleared the image
+  (`flushAndRemoveImage`) and the stats line, so the screen stayed empty for the 0.2–0.5 s until the computer
+  dialed back. A restart now keeps both; cleared only if the session does not return within 3 s.
+- **Slow Wi-Fi return after pulling the cable (05:44, to diagnose):** the iPad dialed 2 s after the pull, the
+  host started a session but printed no stats for 7 s (its loop blocked on a socket the iPad did not read);
+  two extra TCP connections never finished the handshake; the next automatic return 6 s later worked. The
+  host did not knock. The iPad's own lines (dial, session start / end and why) went only to NSLog — they now
+  reach the host log with the next session, the host logs the peer port to match them.
 - **Linux: the low-latency switch restarts capture instead of ending the session.** A new stream size
   restarts capture on the same display; the host waited for a new virtual monitor, but on Linux the
   monitor lives as long as the display and keeps its name (Meta-0), so it gave up after 3 s and the session

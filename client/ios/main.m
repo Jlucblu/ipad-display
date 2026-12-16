@@ -466,6 +466,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
             IPDViewController *s = weakSelf;
             if (!s || s->_picker.connected) return;
             s->_restartUntil = nil;
+            [s->_client clearPicture];
             [s showPicker];
         });
     } else {
