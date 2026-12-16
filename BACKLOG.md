@@ -243,6 +243,10 @@
    poll is not worth changing); in a USB session ~6 % CPU, 12–18 wake-ups/s. The iPad on battery with
    the panel showing and no session: 580–680 mA (the screen); FRAME_SHOWN per frame stays (latency and
    long-term references need it).
+   **Measured 2026-12-16** (Wi-Fi session on battery, brightness 19 %, 3 min each, similar content):
+   before ~725–735 mA, after ~765 mA (with 35 fps instead of 27) — no gain inside a session within the
+   noise: the screen, the radio (kept awake on purpose) and the decoder dominate. The real saving is
+   outside sessions: the screen now sleeps instead of drawing 580–680 mA. Closed.
    Ideas: let the iPad screen sleep when no session runs; pings every 250–500 ms on USB (only Wi-Fi needs
    them to keep the radio up) and an adaptive rate on Wi-Fi; event-driven USB detection; stop the 3 s timer
    while connected; FRAME_SHOWN batched or every Nth frame.
