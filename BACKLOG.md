@@ -3,7 +3,7 @@
 ## Done
 
 ### 2026-12-16
-- **Disconnect timer** (to check on the device). Menu row "Disconnect timer": off / 15 / 30 min / 1 / 2 h,
+- **Disconnect timer** (checked 20:27: alert, session ended, cable answered BUSY, the iPad locked). Menu row "Disconnect timer": off / 15 / 30 min / 1 / 2 h,
   remembered. The period runs from the session start; a touch on the iPad or "Continue" starts it over (a
   low-latency restart does not). When it is up an alert counts down 60 s with "Continue" and "Disconnect";
   at 0 the session ends like "Disconnect" (no automatic return, no knock) and the client answers a cable
