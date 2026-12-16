@@ -3,6 +3,10 @@
 ## Done
 
 ### 2026-12-16
+- **"Disconnect" over the cable works** (to check on the device). It never held: the host redialed the cable
+  0.3 s later (20:52:08, ended and accepted in the same second). Now the client refuses that one redial
+  with BUSY for 3 s after the user ends a cable session; the host leaves the cable alone until it is
+  plugged in again or the iPad picks the computer over Wi-Fi. The disconnect timer uses the same path.
 - **Disconnect timer** (checked 20:27: alert, session ended, cable answered BUSY, the iPad locked). Menu row "Disconnect timer": off / 15 / 30 min / 1 / 2 h,
   remembered. The period runs from the session start; a touch on the iPad or "Continue" starts it over (a
   low-latency restart does not). When it is up an alert counts down 60 s with "Continue" and "Disconnect";

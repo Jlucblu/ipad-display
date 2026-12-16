@@ -71,6 +71,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     int _listenFd;            // lock
     BOOL _suspended;          // lock: app is in the background
     BOOL _keepPicture;        // lock: the session ends for a restart (low-latency switch): keep the last image
+    double _holdCableUntil;   // lock: a cable session was ended by the user: refuse the host's redial until then
     int _dialsInFlight;       // @synchronized(self): outgoing connects not yet finished
     BOOL _ready, _secure;     // lock: the session is past the handshake / encrypted
     BOOL _sessionUSB;         // lock
@@ -334,6 +335,9 @@ static uint32_t clientMs(void) { return (uint32_t)(uint64_t)(nowSec() * 1000.0);
 
 - (void)disconnect {
     pthread_mutex_lock(&_lock);
+    // over the cable the computer dials back within a second: refuse that once (BUSY), and it leaves the
+    // cable alone until it is plugged in again or the iPad picks it over Wi-Fi
+    if (_fd >= 0 && _sessionUSB) _holdCableUntil = nowSec() + 3;
     if (_fd >= 0) shutdown(_fd, SHUT_RDWR);
     pthread_mutex_unlock(&_lock);
 }
@@ -592,9 +596,11 @@ static BOOL isLoopbackPeer(int fd) {
         pthread_mutex_lock(&_lock);
         BOOL busy = _fd >= 0;
         BOOL same = _hasSessionHost && memcmp(_sessionHost, hostKey, 32) == 0;
+        BOOL hold = nowSec() < _holdCableUntil; // also while the ended session is still winding down
+        if (hold) _holdCableUntil = 0; // once: a cable plugged in later connects
         pthread_mutex_unlock(&_lock);
-        if (!busy && self.holdCable) {
-            [self log:@"cable refused: the disconnect timer ended the session"];
+        if (hold) {
+            [self log:@"cable refused: the session over it was just ended on the iPad"];
             writeMsg(fd, C2H_BUSY, NULL, 0);
             close(fd);
             return;

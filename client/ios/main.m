@@ -206,7 +206,6 @@ static const NSTimeInterval kBackgroundGrace = 30;
 - (void)willEnterForeground {
     _inBackground = NO;
     _bgEpoch++;
-    _client.holdCable = NO; // back from the lock screen: a cable plugged in again may connect
     _sleepFrom = _client.connected ? [NSDate date] : nil; // someone unlocked it: the period starts over
     [self endBackgroundTask];
     [_client resume];
@@ -349,7 +348,6 @@ static const NSTimeInterval kBackgroundGrace = 30;
     }
     _userDisconnected = NO;
     _userConnecting = YES;
-    _client.holdCable = NO;
     _sleepFrom = nil; // starts with the session
     [self updateAdvert];
     [NSUserDefaults.standardUserDefaults setObject:name forKey:kLastHostKey];
@@ -596,14 +594,13 @@ static const NSTimeInterval kBackgroundGrace = 30;
     _sleepAlert = nil;
 }
 
-// Ends the session like "Disconnect" and keeps the cable from bringing it back, so the iPad can lock.
+// Ends the session like "Disconnect" (the cable does not bring it back), so the iPad can lock.
 - (void)sleepTimerDisconnect {
     [_sleepTimer invalidate];
     _sleepTimer = nil;
     [self dismissSleepAlert];
     _sleepFrom = nil;
     [_client log:@"disconnect timer: session ended so the iPad can lock"];
-    _client.holdCable = YES;
     [self disconnect];
 }
 

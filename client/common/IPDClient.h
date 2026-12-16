@@ -60,12 +60,9 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 // Connect to a computer over Wi-Fi. byUser: picked in the menu — ends the current session once
 // paired; otherwise (automatic return to the last computer) it never replaces a running session.
 - (void)connectToHost:(NSString *)host port:(uint16_t)port byUser:(BOOL)byUser;
-// End the current session.
+// End the current session. Over the cable the computer's immediate redial is refused (BUSY), so the
+// session stays ended until the cable is plugged in again or the iPad picks that computer over Wi-Fi.
 - (void)disconnect;
-// Set by the disconnect timer: a computer dialing over the cable while there is no session is told
-// "busy" (the host then leaves the cable alone until it is plugged in again or the iPad picks it over
-// Wi-Fi), so the iPad can lock. The app clears it when the user picks a computer or comes back.
-@property (atomic) BOOL holdCable;
 // Starts the session with the same computer over again (a new HELLO, e.g. after lowLatency changed):
 // over Wi-Fi it dials the computer again, over USB the computer dials back by itself.
 - (void)restartSession;
