@@ -3,6 +3,13 @@
 ## Done
 
 ### 2026-12-16
+- **Client: dials with a 4 s limit, one automatic dial at a time** (to check on the device). Found with the new
+  log lines (07:00): a 15 s radio blackout ended the Wi-Fi session; the iPad's automatic returns at
+  07:00:23, :30 and :36 each hung in connect() (the system's SYN retries) and fired together with a picked
+  one when the radio came back at 07:00:40 — the host refused two as "not replacing", the picked one
+  replaced the running session; ~40 s without a picture. Same pattern as the slow return after the cable
+  pull at 05:44. `ipd_dial` (non-blocking connect + poll, `client/tests/test_dial.c`); while a dial is
+  under way automatic returns are skipped, a picked computer always dials.
 - **Client: the picture stays while the low-latency switch restarts a session** (checked on the device
   05:53, 8 switches over the cable on the Mac: no empty screen, back in < 1 s). The
   picker was not the flash on the Mac over the cable: the ending session cleared the image

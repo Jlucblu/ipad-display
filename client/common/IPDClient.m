@@ -4,6 +4,7 @@
 #import "IPDReassembly.h"
 #import "IPDInput.h"
 #import "IPDAudioDecode.h"
+#import "IPDDial.h"
 #import <CoreMedia/CoreMedia.h>
 #import <QuartzCore/QuartzCore.h>
 #include <sys/socket.h>
@@ -70,6 +71,7 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     int _listenFd;            // lock
     BOOL _suspended;          // lock: app is in the background
     BOOL _keepPicture;        // lock: the session ends for a restart (low-latency switch): keep the last image
+    int _dialsInFlight;       // @synchronized(self): outgoing connects not yet finished
     BOOL _ready, _secure;     // lock: the session is past the handshake / encrypted
     BOOL _sessionUSB;         // lock
     BOOL _hasSessionHost;     // lock
@@ -468,22 +470,21 @@ static void tuneSocket(int fd) {
 }
 
 - (void)connectToHost:(NSString *)host port:(uint16_t)port byUser:(BOOL)byUser {
-    [NSThread detachNewThreadWithBlock:^{
-        struct addrinfo hints = {0}, *res = NULL;
-        hints.ai_socktype = SOCK_STREAM;
-        hints.ai_family = AF_UNSPEC;
-        char portStr[8];
-        snprintf(portStr, sizeof portStr, "%u", port);
-        int fd = -1;
-        if (getaddrinfo(host.UTF8String, portStr, &hints, &res) == 0) {
-            for (struct addrinfo *ai = res; ai && fd < 0; ai = ai->ai_next) {
-                fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-                if (fd >= 0 && connect(fd, ai->ai_addr, ai->ai_addrlen) != 0) { close(fd); fd = -1; }
-            }
-            freeaddrinfo(res);
+    // One automatic dial at a time: on a dead radio dials used to hang in connect() and all fire together
+    // when it came back, replacing each other's sessions (2026-12-16 07:00). A picked computer always dials.
+    @synchronized (self) {
+        if (!byUser && _dialsInFlight > 0) {
+            [self logLater:[NSString stringWithFormat:@"automatic return skipped: a dial to %@ is still under way", host]];
+            return;
         }
+        _dialsInFlight++;
+    }
+    [NSThread detachNewThreadWithBlock:^{
+        int err = 0;
+        int fd = ipd_dial(host.UTF8String, port, 4000, &err); // a few seconds, not the system's SYN retries
+        @synchronized (self) { self->_dialsInFlight--; }
         if (fd < 0) {
-            [self log:[NSString stringWithFormat:@"could not reach %@:%u (%s, %@)", host, port, strerror(errno), byUser ? @"picked" : @"automatic"]];
+            [self logLater:[NSString stringWithFormat:@"could not reach %@:%u (%s, %@)", host, port, strerror(err), byUser ? @"picked" : @"automatic"]];
             if (byUser) [self failed:[NSString stringWithFormat:NSLocalizedString(@"Could not reach %@.", nil), host]];
             return;
         }
