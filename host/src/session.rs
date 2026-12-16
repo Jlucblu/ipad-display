@@ -60,7 +60,7 @@ struct PingPlan {
 
 impl PingPlan {
     fn wifi() -> Self {
-        PingPlan { keep_awake_us: 100_000, every_us: 250_000, last_ping_us: 0 }
+        PingPlan { keep_awake_us: 100_000, every_us: 100_000, last_ping_us: 0 }
     }
     fn usb() -> Self {
         PingPlan { keep_awake_us: 0, every_us: 500_000, last_ping_us: 0 }
@@ -1144,11 +1144,12 @@ mod tests {
             }
             n
         };
+        // 10/s whatever flows: at 4/s during video the iPad's radio dozed (silences of 1 s went from
+        // ~0–11 to 50–120 an hour on 2026-12-16, one PONG came back 9.8 s late); no battery gain to lose
         assert_eq!(count(None), 10); // still screen, audio on the computer
-        assert_eq!(count(Some(10_000)), 4); // audio every 10 ms
-        assert_eq!(count(Some(40_000)), 4); // 25 fps
-        let slow = count(Some(200_000)); // 5 fps: the gaps between frames get a ping each
-        assert!((5..=10).contains(&slow), "{slow}");
+        assert_eq!(count(Some(10_000)), 10); // audio every 10 ms
+        assert_eq!(count(Some(40_000)), 10); // 25 fps
+        assert_eq!(count(Some(200_000)), 10); // 5 fps
     }
 
     #[test]

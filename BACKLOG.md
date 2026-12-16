@@ -3,6 +3,10 @@
 ## Done
 
 ### 2026-12-16
+- **Wi-Fi pings back to 10/s during video** (to measure on the device). After the battery change (03:30, 4/s
+  while frames flow) one-second silences rose from ~0–11 to 27, 51, 92, 119 an hour; at 06:55 a PONG came
+  back 9.8 s late (packets queued for a dozing radio, not lost). The battery measurement showed no gain
+  inside a session, so the radio gets its 10/s again; USB stays at 2/s. Count the silences an hour again.
 - **Client: dials with a 4 s limit, one automatic dial at a time** (to check on the device). Found with the new
   log lines (07:00): a 15 s radio blackout ended the Wi-Fi session; the iPad's automatic returns at
   07:00:23, :30 and :36 each hung in connect() (the system's SYN retries) and fired together with a picked
