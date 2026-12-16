@@ -14,7 +14,7 @@
   with it the period. Now a reconnect keeps the period; only a touch, "Continue", the menu, a picked
   computer or unlocking the iPad start it over. The overlay shows the time left until the alert (then the alert's
   countdown) top right next to the battery (moved there), and lost its dark background (text with a shadow).
-- **Wi-Fi pings back to 10/s during video** (to measure on the device). After the battery change (03:30, 4/s
+- **Wi-Fi pings back to 10/s during video** (measured: one session 07:11–10:48, silences 7, 2, 0, 0 an hour). After the battery change (03:30, 4/s
   while frames flow) one-second silences rose from ~0–11 to 27, 51, 92, 119 an hour; at 06:55 a PONG came
   back 9.8 s late (packets queued for a dozing radio, not lost). The battery measurement showed no gain
   inside a session, so the radio gets its 10/s again; USB stays at 2/s. Count the silences an hour again.
