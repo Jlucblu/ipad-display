@@ -36,6 +36,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     IPDTouchMouse *_mouse;
     UILabel *_toast;
     NSString *_modeToast;   // shown once the session restarted by the low-latency switch is back
+    NSDate *_restartUntil;  // the switch restarts the session: no picker flash until then (the cable
+                            // session ends first and the computer dials back ~0.5 s later)
     uint8_t _audioMode;
     BOOL _audioModeKnown;
     UIControl *_sleepView;  // covers everything while the computer's screens sleep
@@ -446,6 +448,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
         [self setRetrying:NO];
         UIApplication.sharedApplication.idleTimerDisabled = !_dark; // a monitor does not lock by itself
         if (_modeToast) { [self showToast:_modeToast]; _modeToast = nil; }
+        _restartUntil = nil;
         return;
     }
     _picker.connected = NO;
@@ -455,7 +458,19 @@ static const NSTimeInterval kBackgroundGrace = 30;
     UIApplication.sharedApplication.idleTimerDisabled = NO;
     [self updateAdvert];
     if (!ours) _picker.message = status;
-    [self showPicker];
+    NSTimeInterval left = _restartUntil.timeIntervalSinceNow;
+    if (left > 0) {
+        // keep the last picture while the switch brings the session back; the picker only if it does not
+        __weak IPDViewController *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(left * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            IPDViewController *s = weakSelf;
+            if (!s || s->_picker.connected) return;
+            s->_restartUntil = nil;
+            [s showPicker];
+        });
+    } else {
+        [self showPicker];
+    }
     [self tryAutoReturn]; // the session ended: head back to the last computer (after a grace period)
 }
 
@@ -472,6 +487,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
     if (_client.connected) {
         // the panel closes when the session is back and takes its message along: say it over the picture
         _modeToast = on ? NSLocalizedString(@"Mode: low latency", nil) : NSLocalizedString(@"Mode: full sharpness", nil);
+        _restartUntil = [NSDate dateWithTimeIntervalSinceNow:3];
         [_client restartSession];
     }
 }
