@@ -223,6 +223,8 @@ struct Stats {
     link: &'static str,
     /// "TCP" or "UDP": how video travels right now
     transport: &'static str,
+    /// the stream's size in pixels, shown after the transport (it depends on the client's low-latency choice)
+    size: (u32, u32),
     acked: u32,
     last_pong_us: u64,
     /// the window that the last report() summarized, for the bitrate controller
@@ -271,11 +273,12 @@ impl Stats {
         let tgt = self.target_kbps as f64 / 1000.0;
         let link = self.link;
         let transport = self.transport;
+        let (w, h) = self.size;
         let ru = format!(
-            "{link} · {transport} · {fps} fps  {mbps:.1}/{tgt:.0} Мбит/с  задержка {lat:.1} мс (p95 {p95:.1})  захват+кодер {enc:.1} мс  rtt {rtt:.1} мс  пропущено {dropped}"
+            "{link} · {transport} · {w}×{h} · {fps} fps  {mbps:.1}/{tgt:.0} Мбит/с  задержка {lat:.1} мс (p95 {p95:.1})  захват+кодер {enc:.1} мс  rtt {rtt:.1} мс  пропущено {dropped}"
         );
         let en = format!(
-            "{link} · {transport} · {fps} fps  {mbps:.1}/{tgt:.0} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
+            "{link} · {transport} · {w}×{h} · {fps} fps  {mbps:.1}/{tgt:.0} Mbit/s  latency {lat:.1} ms (p95 {p95:.1})  capture+encode {enc:.1} ms  rtt {rtt:.1} ms  dropped {dropped}"
         );
         // the touch-path and audio measurements go to the host log only: the overlay stays short
         let en_audio = if self.audio_bytes > 0 { format!("{en}  audio {} kbit/s", self.audio_bytes * 8 / 1000) } else { en.clone() };
@@ -532,7 +535,11 @@ pub fn run(
     let media = Media { udp: &udp, key: udp_key, up_key, peer: peer_addr, input: Mutex::new(InputMerge::default()) };
     let alive = AtomicBool::new(true);
     let left = AtomicBool::new(false);
-    let stats = Mutex::new(Stats { link: if link == Link::Usb { "USB" } else { "Wi-Fi" }, ..Default::default() });
+    let stats = Mutex::new(Stats {
+        link: if link == Link::Usb { "USB" } else { "Wi-Fi" },
+        size: (params.width, params.height),
+        ..Default::default()
+    });
     let res = std::thread::scope(|sc| {
         let rd = sc.spawn(|| {
             let r = reader_loop(&mut link_rx, stream, &stats, &audio, &writer, &media, &left, hello.recovery);
@@ -1077,6 +1084,15 @@ fn reader_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_overlay_shows_the_stream_size_after_the_transport() {
+        let mut s = Stats { link: "Wi-Fi", transport: "UDP", size: (1280, 960), ..Default::default() };
+        let (log, overlay) = s.report(false);
+        assert!(overlay.starts_with("Wi-Fi · UDP · 1280×960 · 0 fps"), "{overlay}");
+        assert!(log.starts_with("Wi-Fi · UDP · 1280×960 · "), "{log}");
+        assert!(s.report(true).1.starts_with("Wi-Fi · UDP · 1280×960 · "));
+    }
 
     #[test]
     fn low_latency_stream_size() {
