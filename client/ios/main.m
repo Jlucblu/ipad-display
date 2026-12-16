@@ -35,6 +35,7 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     BOOL _statsHidden;      // the user turned the overlay off (remembered)
     IPDTouchMouse *_mouse;
     UILabel *_toast;
+    NSString *_modeToast;   // shown once the session restarted by the low-latency switch is back
     uint8_t _audioMode;
     BOOL _audioModeKnown;
     UIControl *_sleepView;  // covers everything while the computer's screens sleep
@@ -429,6 +430,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
         _picker.hidden = YES;
         _picker.connected = YES;
         _picker.message = nil;
+        if (_modeToast) { [self showToast:_modeToast]; _modeToast = nil; }
         return;
     }
     _picker.connected = NO;
@@ -449,7 +451,11 @@ static const NSTimeInterval kBackgroundGrace = 30;
 - (void)setLowLatency:(BOOL)on {
     [NSUserDefaults.standardUserDefaults setBool:on forKey:kLowLatencyKey];
     _client.lowLatency = on;
-    if (_client.connected) [_client restartSession];
+    if (_client.connected) {
+        // the panel closes when the session is back and takes its message along: say it over the picture
+        _modeToast = on ? NSLocalizedString(@"Mode: low latency", nil) : NSLocalizedString(@"Mode: full sharpness", nil);
+        [_client restartSession];
+    }
 }
 
 - (void)setStatsShown:(BOOL)shown {
