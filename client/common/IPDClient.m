@@ -992,8 +992,7 @@ static void udpLog(void *ctx, const char *message) {
 
 - (void)sendNack:(uint32_t)frameId missing:(const uint16_t *)missing count:(uint16_t)count {
     uint8_t p[6 + 2 * 48];
-    uint16_t n = MIN(count, 48);
-    if (!n) return;
+    uint16_t n = MIN(count, 48); // 0: the whole frame (no datagram of it arrived)
     wr32(p, frameId);
     wr16(p + 4, n);
     for (uint16_t i = 0; i < n; i++) wr16(p + 6 + 2 * i, missing[i]);

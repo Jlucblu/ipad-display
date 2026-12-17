@@ -93,27 +93,26 @@ impl UdpTx {
                 let dg = self.seal(&bodies[i]);
                 out.push(dg);
             }
+            // every group, also of one chunk (then a copy: on a still screen most frames are one chunk)
             let n = group.len().div_ceil(CHUNK);
-            if n > 1 {
-                let mut parity = vec![0u8; CHUNK.min(group.len())];
-                for piece in group.chunks(CHUNK) {
-                    for (p, x) in parity.iter_mut().zip(piece) {
-                        *p ^= x;
-                    }
+            let mut parity = vec![0u8; CHUNK.min(group.len())];
+            for piece in group.chunks(CHUNK) {
+                for (p, x) in parity.iter_mut().zip(piece) {
+                    *p ^= x;
                 }
-                // same header as a chunk (index = first chunk of the group), then the group size
-                let mut b = Vec::with_capacity(16 + parity.len());
-                b.push(KIND_PARITY);
-                b.extend_from_slice(&frame_id.to_be_bytes());
-                b.extend_from_slice(&((g * GROUP) as u16).to_be_bytes());
-                b.extend_from_slice(&(count as u16).to_be_bytes());
-                b.push(flags);
-                b.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-                b.extend_from_slice(&(n as u16).to_be_bytes());
-                b.extend_from_slice(&parity);
-                let dg = self.seal(&b);
-                out.push(dg);
             }
+            // same header as a chunk (index = first chunk of the group), then the group size
+            let mut b = Vec::with_capacity(16 + parity.len());
+            b.push(KIND_PARITY);
+            b.extend_from_slice(&frame_id.to_be_bytes());
+            b.extend_from_slice(&((g * GROUP) as u16).to_be_bytes());
+            b.extend_from_slice(&(count as u16).to_be_bytes());
+            b.push(flags);
+            b.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            b.extend_from_slice(&(n as u16).to_be_bytes());
+            b.extend_from_slice(&parity);
+            let dg = self.seal(&b);
+            out.push(dg);
         }
         self.sent_chunks += count as u32;
         self.cache.push_back((frame_id, bodies));
@@ -123,13 +122,15 @@ impl UdpTx {
         out
     }
 
-    /// Resends the chunks a NACK asked for, if the frame is still cached.
+    /// Resends the chunks a NACK asked for, if the frame is still cached; no indices: the whole frame
+    /// (the client got no datagram of it).
     pub fn resend(&mut self, frame_id: u32, indices: &[u16]) -> io::Result<()> {
         let Some(pos) = self.cache.iter().position(|(id, _)| *id == frame_id) else { return Ok(()) };
-        let bodies: Vec<Vec<u8>> = indices
-            .iter()
-            .filter_map(|&i| self.cache[pos].1.get(i as usize).cloned())
-            .collect();
+        let bodies: Vec<Vec<u8>> = if indices.is_empty() {
+            self.cache[pos].1.clone()
+        } else {
+            indices.iter().filter_map(|&i| self.cache[pos].1.get(i as usize).cloned()).collect()
+        };
         self.resent_chunks += bodies.len() as u32;
         for b in bodies {
             self.send_body(&b)?;
@@ -197,6 +198,48 @@ mod tests {
         assert_eq!(flags(u.prepare_frame(1, true, false, Some((b"s", b"p")), b"frame")), 3);
         assert_eq!(flags(u.prepare_frame(2, false, false, None, b"frame")), 0);
         assert_eq!(flags(u.prepare_frame(3, false, true, None, b"frame")), 4); // recovery
+    }
+
+    fn open(key: &[u8; 32], dg: &[u8]) -> Vec<u8> {
+        crate::secure::open_datagram(key, dg).unwrap().1.to_vec()
+    }
+
+    #[test]
+    fn every_group_has_a_parity_even_of_one_chunk() {
+        let key = [5u8; 32];
+        let mut u = UdpTx::new("127.0.0.1:9".parse().unwrap(), key).unwrap();
+        // a still screen: a frame of one chunk gets a copy of it as its parity
+        let dgs = u.prepare_frame(1, false, false, None, &[7u8; 700]);
+        assert_eq!(dgs.len(), 2);
+        let (c, p) = (open(&key, &dgs[0]), open(&key, &dgs[1]));
+        assert_eq!((c[0], p[0]), (KIND_VIDEO, KIND_PARITY));
+        assert_eq!(&p[1..14], &c[1..14]); // the chunk header
+        assert_eq!(u16::from_be_bytes([p[14], p[15]]), 1);
+        assert_eq!(&p[16..], &c[14..]);
+        // 11 chunks: groups of 10 and 1, each with its parity
+        let dgs = u.prepare_frame(2, false, false, None, &vec![1u8; 11 * CHUNK - 300]);
+        let kinds: Vec<u8> = dgs.iter().map(|d| open(&key, d)[0]).collect();
+        assert_eq!(kinds.iter().filter(|&&k| k == KIND_PARITY).count(), 2);
+        assert_eq!(kinds.len(), 13);
+    }
+
+    #[test]
+    fn a_nack_listing_no_chunks_resends_the_whole_frame() {
+        let key = [6u8; 32];
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rx.set_read_timeout(Some(std::time::Duration::from_millis(200))).unwrap();
+        let mut u = UdpTx::new(rx.local_addr().unwrap(), key).unwrap();
+        u.prepare_frame(9, false, false, None, &vec![3u8; 3 * CHUNK - 10]); // 3 chunks, not sent
+        u.resend(9, &[]).unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 2048];
+        while let Ok(n) = rx.recv(&mut buf) {
+            let b = open(&key, &buf[..n]);
+            got.push((b[0], u16::from_be_bytes([b[5], b[6]])));
+        }
+        assert_eq!(got, vec![(KIND_VIDEO, 0), (KIND_VIDEO, 1), (KIND_VIDEO, 2)]);
+        assert_eq!(u.take_counts().1, 3);
+        u.resend(77, &[]).unwrap(); // not cached: nothing
     }
 
     #[test]

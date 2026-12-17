@@ -17,6 +17,14 @@ static const int kKeyNacks = 6;
 // frame for its rate control).
 static const double kKeyRequestEvery = 0.300;
 
+// a frame no datagram of arrived, though a newer one did: asked for whole (a NACK listing no chunks)
+typedef struct {
+    bool used;
+    uint32_t frameId;
+    int nacks;
+    double firstAt, nackAt;
+} Whole;
+
 typedef struct {
     bool used;
     uint32_t frameId;
@@ -40,6 +48,9 @@ struct IPDReasm {
     bool waitKey;       // a frame was lost: only a keyframe (and the frames after it) may follow
     double lastRequest;
     bool videoSinceRequest;
+    bool haveNewest;
+    uint32_t newest; // the newest frame a datagram arrived of
+    Whole whole[IPD_UDP_SLOTS];
 };
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
@@ -138,6 +149,7 @@ void ipd_reasm_datagram(IPDReasm *r, const uint8_t *b, size_t bl, double t) {
     if (!count || count > IPD_UDP_MAX_CHUNKS || idx >= count) return;
     // the length must need exactly `count` chunks
     if (length > (uint32_t)count * IPD_UDP_CHUNK || (count > 1 && length <= (uint32_t)(count - 1) * IPD_UDP_CHUNK)) return;
+    if (!r->haveNewest || (int32_t)(id - r->newest) > 0) { r->newest = id; r->haveNewest = true; }
     Slot *s = &r->slots[id % IPD_UDP_SLOTS];
     if (s->used && s->frameId != id) {
         if ((int32_t)(id - s->frameId) < 0) return; // a stale datagram must not evict a newer frame
@@ -244,13 +256,32 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
         }
     }
 
+    // frames no datagram of arrived, though a newer one did: ask for each whole (the host sends all its chunks)
+    if (r->haveNext && !r->waitKey && r->haveNewest) {
+        for (uint32_t id = r->next; (int32_t)(id - r->newest) < 0 && id - r->next < IPD_UDP_SLOTS; id++) {
+            const Slot *s = &slots[id % IPD_UDP_SLOTS];
+            if (s->used && s->frameId == id) continue;
+            Whole *w = &r->whole[id % IPD_UDP_SLOTS];
+            if (!w->used || w->frameId != id) *w = (Whole){.used = true, .frameId = id, .firstAt = t};
+            if (t - w->firstAt > kNackAfter && w->nacks < kNacks && (w->nacks == 0 || t - w->nackAt > kNackEvery)) {
+                if (r->sink.nack) r->sink.nack(r->sink.ctx, id, NULL, 0);
+                w->nacks++;
+                w->nackAt = t;
+            }
+        }
+    }
+
     // the frame due next is late: give up on it and on everything that depends on it, ask for a keyframe
     if (r->haveNext && !r->waitKey && newer) {
         Slot *s = &slots[r->next % IPD_UDP_SLOTS];
         bool have = s->used && s->frameId == r->next;
         double patience = have && restartPoint(s->flags) ? kKeyGiveUpAfter : kGiveUpAfter;
         if (t - r->nextSince > patience) {
-            say(r, "UDP frame %u lost — waiting for a recovery frame or keyframe", r->next);
+            char what[64];
+            const Whole *w = &r->whole[r->next % IPD_UDP_SLOTS];
+            if (have) snprintf(what, sizeof what, "%u of %u chunks, %d NACKs", s->have, s->count, s->nacks);
+            else snprintf(what, sizeof what, "no datagram of it arrived, %d NACKs", w->used && w->frameId == r->next ? w->nacks : 0);
+            say(r, "UDP frame %u lost (%s) — waiting for a recovery frame or keyframe", r->next, what);
             if (have) slotFree(s);
             r->next++;
             r->nextSince = t;

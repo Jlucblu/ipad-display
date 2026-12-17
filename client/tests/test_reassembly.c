@@ -37,7 +37,7 @@ typedef struct { Body *v; int n; } Bodies;
 static void put16(uint8_t *p, uint16_t v) { p[0] = v >> 8; p[1] = (uint8_t)v; }
 static void put32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
 
-// chunks of a group, then its parity (when the group has more than one chunk)
+// chunks of a group, then its parity (a group of one chunk gets one too: a copy)
 static Bodies packetizeF(uint32_t id, uint8_t flags, size_t len) {
     bool key = flags & 1;
     uint8_t *pay = payloadOf(id, key, len);
@@ -55,7 +55,7 @@ static Bodies packetizeF(uint32_t id, uint8_t flags, size_t len) {
             b->b[0] = 1; put32(b->b + 1, id); put16(b->b + 5, (uint16_t)i); put16(b->b + 7, (uint16_t)count);
             b->b[9] = flags; put32(b->b + 10, (uint32_t)len); memcpy(b->b + 14, pay + off, cl);
         }
-        if (n > 1) {
+        {
             size_t pl = gbytes < IPD_UDP_CHUNK ? gbytes : IPD_UDP_CHUNK;
             Body *b = &out.v[out.n++];
             b->n = 16 + pl; b->b = calloc(1, b->n); b->parity = true; b->idx = (uint16_t)first;
@@ -268,7 +268,7 @@ static void c4_parity_repairs_one_loss_per_group(void) {
     t = sendFrame(c, 1, true, K_LEN - 700, t, dropChunks, drop1);
     int drop2[] = {4, -1};          // 5 chunks, the last one short
     t = sendFrame(c, 2, false, P_LEN - 300, t + FPS_DT, dropChunks, drop2);
-    t = sendFrame(c, 3, false, 900, t + FPS_DT, dropNone, NULL); // a single chunk: no parity
+    t = sendFrame(c, 3, false, 900, t + FPS_DT, dropNone, NULL); // a single chunk
     tickTo(c, t + 0.015);
     CHECK(c->delivered == 3, "delivered %d", c->delivered);
     CHECK(c->corrupt == 0, "corrupt %d", c->corrupt);
@@ -674,6 +674,7 @@ typedef struct {
     uint32_t nextId; bool forceKey; double fps;
     struct { uint32_t id; bool key; size_t len; bool set; } cache[32];
     int hostKeyframes, hostKeyreqs;
+    bool smallFrames; // a still screen: P-frames of 300–2000 bytes
 } Sim;
 
 static void push(Sim *s, Ev e) {
@@ -717,7 +718,7 @@ static double tcpArrive(Sim *s, double t) {
 static void simNack(void *ctx, uint32_t frame, const uint16_t *idx, uint16_t n) {
     Sim *s = ctx;
     Ev e = {.t = tcpArrive(s, s->c->now), .kind = EV_NACK_AT_HOST, .frame = frame, .n = n};
-    memcpy(e.idx, idx, n * sizeof *idx);
+    if (n) memcpy(e.idx, idx, n * sizeof *idx);
     push(s, e);
 }
 static void simKeyreq(void *ctx) { Sim *s = ctx; push(s, (Ev){.t = tcpArrive(s, s->c->now), .kind = EV_KEYREQ_AT_HOST}); }
@@ -730,12 +731,33 @@ static void hostFrame(Sim *s, double t) {
     bool key = id == 1 || s->forceKey;
     s->forceKey = false;
     if (key) s->hostKeyframes++;
-    size_t len = key ? keyLen() : frameLen();
+    size_t len = key ? keyLen() : s->smallFrames ? 300 + rnd() % 1700 : frameLen();
     noteSent(s->c, id, key, len);
     s->cache[id % 32].id = id; s->cache[id % 32].key = key; s->cache[id % 32].len = len; s->cache[id % 32].set = true;
     Bodies bs = packetize(id, key, len);
     for (int i = 0; i < bs.n; i++) airSend(s, &bs.v[i], t + i * 0.00025); // paced ~40 Mbit/s
     freeBodies(&bs);
+}
+
+// everything but a host frame: datagrams, ticks, the host's answers
+static void simStep(Sim *s, Ev *e) {
+    Client *c = s->c;
+    switch (e->kind) {
+    case EV_DG: ipd_reasm_datagram(c->r, e->body.b, e->body.n, e->t); ipd_reasm_tick(c->r, e->t); free(e->body.b); break;
+    case EV_TICK: ipd_reasm_tick(c->r, e->t); break;
+    case EV_KEYREQ_AT_HOST: s->forceKey = true; s->hostKeyreqs++; break;
+    case EV_NACK_AT_HOST:
+        if (s->cache[e->frame % 32].set && s->cache[e->frame % 32].id == e->frame) {
+            Bodies bs = packetize(e->frame, s->cache[e->frame % 32].key, s->cache[e->frame % 32].len);
+            if (!e->n) { // the whole frame (no datagram of it arrived)
+                int k = 0;
+                for (int i = 0; i < bs.n; i++) if (!bs.v[i].parity) airSend(s, &bs.v[i], e->t + k++ * 0.00025);
+            }
+            for (int i = 0; i < e->n; i++) { const Body *b = chunk(&bs, e->idx[i]); if (b) airSend(s, b, e->t + i * 0.00025); }
+            freeBodies(&bs);
+        }
+        break;
+    }
 }
 
 typedef struct { int freezes; double worstAfterOutage; double totalFrozen; } Result;
@@ -749,19 +771,8 @@ static Result runSim(Sim *s, double seconds) {
     while (s->n) {
         Ev e = pop(s);
         c->now = e.t;
-        switch (e.kind) {
-        case EV_DG: ipd_reasm_datagram(c->r, e.body.b, e.body.n, e.t); ipd_reasm_tick(c->r, e.t); free(e.body.b); break;
-        case EV_TICK: ipd_reasm_tick(c->r, e.t); break;
-        case EV_FRAME: if (e.t < t0 + seconds) hostFrame(s, e.t); break;
-        case EV_KEYREQ_AT_HOST: s->forceKey = true; s->hostKeyreqs++; break;
-        case EV_NACK_AT_HOST:
-            if (s->cache[e.frame % 32].set && s->cache[e.frame % 32].id == e.frame) {
-                Bodies bs = packetize(e.frame, s->cache[e.frame % 32].key, s->cache[e.frame % 32].len);
-                for (int i = 0; i < e.n; i++) { const Body *b = chunk(&bs, e.idx[i]); if (b) airSend(s, b, e.t + i * 0.00025); }
-                freeBodies(&bs);
-            }
-            break;
-        }
+        if (e.kind == EV_FRAME) { if (e.t < t0 + seconds) hostFrame(s, e.t); }
+        else simStep(s, &e);
     }
     Result r = {0};
     for (int i = 1; i < c->decoded && i < MAXREC; i++) {
@@ -829,6 +840,108 @@ static void s2_random_networks(void) {
     CHECK(bad == 0, "%d of 150 networks failed", bad);
 }
 
+// ======================= F: what the parity and NACKs leave to chance =======================
+
+// F1: a frame of one chunk (a still screen: most frames) gets a copy as its parity, so losing its only
+// datagram costs nothing.
+static void f1_single_chunk_frame_survives_a_loss(void) {
+    Client *c = newClient(100);
+    double t = sendFrame(c, 1, true, K_LEN, 100, dropNone, NULL);
+    int drop[] = {0, -1};
+    t = sendFrame(c, 2, false, 700, t + FPS_DT, dropChunks, drop);
+    t = sendFrame(c, 3, false, 11 * IPD_UDP_CHUNK - 300, t + FPS_DT, dropChunks, (int[]){10, -1}); // a last group of one
+    tickTo(c, t + 0.005);
+    CHECK(c->delivered == 3, "delivered %d", c->delivered);
+    CHECK(c->corrupt == 0 && c->nacks == 0 && c->lost == 0, "corrupt %d nacks %d lost %d", c->corrupt, c->nacks, c->lost);
+    freeClient(c);
+}
+
+// F2: no datagram of a frame arrived, the next one did: ask for the whole frame (a NACK listing no
+// chunks) instead of waiting 150 ms and giving it up.
+static void f2_whole_frame_is_asked_for(void) {
+    Client *c = newClient(100);
+    double t = sendFrame(c, 1, true, K_LEN, 100, dropNone, NULL);
+    double t2 = t + FPS_DT;
+    noteSent(c, 2, false, P_LEN); // sent, all lost
+    t = sendFrame(c, 3, false, P_LEN, t2 + FPS_DT, dropNone, NULL);
+    tickTo(c, t + 0.030);
+    CHECK(c->nacks == 1 && c->nackFrame[0] == 2 && c->nackCount[0] == 0, "nacks %d (frame %u, %u chunks)",
+          c->nacks, c->nacks ? c->nackFrame[0] : 0, c->nacks ? c->nackCount[0] : 0);
+    int all[] = {0, 1, 2, 3, 4, -1};
+    resend(c, 2, false, P_LEN, all, t + 0.035);
+    tickTo(c, t + 0.040);
+    CHECK(c->delivered == 3 && c->deliveredId[1] == 2 && c->deliveredId[2] == 3, "delivered %d", c->delivered);
+    CHECK(c->lost == 0 && c->keyreqs == 0 && c->corrupt == 0, "lost %d keyreqs %d corrupt %d", c->lost, c->keyreqs, c->corrupt);
+    freeClient(c);
+}
+
+// F3: the whole-frame NACK is repeated like any other (up to 3 times), then the frame is given up as before;
+// frames missing in a row are each asked for; nothing is asked while waiting for a keyframe.
+static void f3_whole_frame_nack_limits(void) {
+    Client *c = newClient(100);
+    double t = sendFrame(c, 1, true, K_LEN, 100, dropNone, NULL);
+    noteSent(c, 2, false, P_LEN); noteSent(c, 3, false, P_LEN);
+    t = sendFrame(c, 4, false, P_LEN, t + 3 * FPS_DT, dropNone, NULL);
+    tickTo(c, t + 0.140);
+    int n2 = 0, n3 = 0;
+    for (int i = 0; i < c->nacks; i++) { if (c->nackFrame[i] == 2) n2++; if (c->nackFrame[i] == 3) n3++; }
+    // asked again every 40 ms, at most 3 times, until the frame is given up 150 ms after the last one shown
+    CHECK(n2 >= 2 && n2 <= 3 && n3 >= 2 && n3 <= 3, "frame 2 asked %d times, frame 3 %d", n2, n3);
+    tickTo(c, t + 0.300);
+    CHECK(c->lost == 1, "lost %d", c->lost);
+    int before = c->nacks;
+    t = sendFrame(c, 6, false, P_LEN, t + 0.3, dropNone, NULL); // 5 missing too, but only a keyframe helps now
+    tickTo(c, t + 0.2);
+    CHECK(c->nacks == before, "%d NACKs while waiting for a keyframe", c->nacks - before);
+    freeClient(c);
+}
+
+// F4: the log line of a lost frame says what was missing, so the host log tells bursts from single losses.
+static void f4_lost_frame_says_what_was_missing(void) {
+    Client *c = newClient(100);
+    double t = sendFrame(c, 1, true, K_LEN, 100, dropNone, NULL);
+    noteSent(c, 2, false, P_LEN);
+    t = sendFrame(c, 3, false, P_LEN, t + 2 * FPS_DT, dropNone, NULL);
+    tickTo(c, t + 0.3);
+    CHECK(strstr(c->lastLog, "frame 2 lost") && strstr(c->lastLog, "no datagram of it arrived"), "log: %s", c->lastLog);
+    Client *d = newClient(100);
+    t = sendFrame(d, 1, true, K_LEN, 100, dropNone, NULL);
+    int drop[] = {1, 2, 3, -1};
+    t = sendFrame(d, 2, false, P_LEN, t + FPS_DT, dropChunks, drop);
+    t = sendFrame(d, 3, false, P_LEN, t + FPS_DT, dropNone, NULL);
+    tickTo(d, t + 0.3);
+    CHECK(strstr(d->lastLog, "frame 2 lost") && strstr(d->lastLog, "2 of 5 chunks"), "log: %s", d->lastLog);
+    freeClient(c); freeClient(d);
+}
+
+// S3: a still screen (frames of one or two chunks) with 5% of datagrams lost at random: nothing is lost
+// for good.
+static void s3_still_screen_random_loss(void) {
+    rng_state = 777;
+    Sim *s = newSim(0.05, 0.002);
+    s->fps = 25;
+    runSim(s, 0.2); // the first keyframe
+    Client *c = s->c;
+    int lost0 = c->lost;
+    // frames of 300–2000 bytes from now on
+    for (int k = 0; k < 20; k++) {
+        double t0 = c->now;
+        for (double t = t0; t < t0 + 1; t += 1.0 / s->fps) push(s, (Ev){.t = t, .kind = EV_FRAME});
+        for (double t = t0; t < t0 + 1.2; t += 0.020) push(s, (Ev){.t = t, .kind = EV_TICK});
+        s->c->onNack = simNack; s->c->onKeyreq = simKeyreq; s->c->simCtx = s;
+        s->smallFrames = true;
+        while (s->n) {
+            Ev e = pop(s); c->now = e.t;
+            if (e.kind == EV_FRAME) { hostFrame(s, e.t); continue; }
+            simStep(s, &e);
+        }
+    }
+    fprintf(stderr, "      shown %d frames, %d lost\n", c->decoded, c->lost - lost0);
+    CHECK(c->lost - lost0 == 0, "%d frames lost at 5%% random loss", c->lost - lost0);
+    CHECK(c->corrupt == 0 && c->decoderBroken == 0, "corrupt %d broken %d", c->corrupt, c->decoderBroken);
+    free(s->heap); freeClient(c); free(s);
+}
+
 // ======================= runner =======================
 typedef struct { const char *name; void (*fn)(void); } Test;
 static const Test tests[] = {
@@ -862,6 +975,11 @@ static const Test tests[] = {
     {"l3_reset_decoder_needs_a_keyframe", l3_reset_decoder_needs_a_keyframe},
     {"s1_blackouts_like_the_log", s1_blackouts_like_the_log},
     {"s2_random_networks", s2_random_networks},
+    {"f1_single_chunk_frame_survives_a_loss", f1_single_chunk_frame_survives_a_loss},
+    {"f2_whole_frame_is_asked_for", f2_whole_frame_is_asked_for},
+    {"f3_whole_frame_nack_limits", f3_whole_frame_nack_limits},
+    {"f4_lost_frame_says_what_was_missing", f4_lost_frame_says_what_was_missing},
+    {"s3_still_screen_random_loss", s3_still_screen_random_loss},
 };
 
 int main(int argc, char **argv) {

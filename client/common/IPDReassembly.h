@@ -16,7 +16,7 @@ typedef struct {
     void *ctx;
     /// a complete frame, in order (frame bytes as sent: a keyframe with flags bit 1 starts with SPS/PPS)
     void (*deliver)(void *ctx, uint32_t frameId, uint8_t flags, const uint8_t *data, size_t length);
-    /// chunks to ask the host for again
+    /// chunks to ask the host for again; count 0 (missing NULL): the whole frame
     void (*nack)(void *ctx, uint32_t frameId, const uint16_t *missing, uint16_t count);
     void (*keyframeRequest)(void *ctx);
     /// the stream has a gap: the decoder must wait for a keyframe

@@ -3,6 +3,15 @@
 ## Done
 
 ### 2026-12-17
+- **UDP: no frame lost to a single lost datagram** (to check on the device). The XOR parity (one per 10
+  chunks, since the start of UDP media) skipped groups of one chunk — on a still screen (0.5–1 Mbit/s,
+  25 fps) nearly every frame — so one lost datagram lost the frame. And a frame none of whose datagrams
+  arrived could not be NACKed (the client did not know its size), only given up 150 ms later. Now every
+  group has a parity (a copy for one chunk; older clients already repaired that), and a frame missing
+  while a newer one arrived is asked for whole (NACK with no chunks, up to 3 times; an older host ignores
+  it). The lost-frame line in the host log says what was missing ("no datagram of it arrived" or "k of n
+  chunks", NACKs sent) to tell bursts from single losses. Morning 2026-12-17 04:07–05:23 before the change:
+  153 frames lost in 76 min. Simulated (client/tests, s3): still screen, 5% random loss — 0 lost.
 - **Rejected: Bluetooth as a second link.** AirDrop finds peers over Bluetooth LE and moves data over Wi-Fi
   (AWDL), not both at once. BLE on iOS 10 gives ~100–200 kbit/s (GATT only; L2CAP channels from iOS 11;
   classic Bluetooth is closed to apps) against 0.5–9 Mbit/s of video; Bluetooth shares the radio with
