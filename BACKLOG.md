@@ -2,6 +2,19 @@
 
 ## Done
 
+### 2026-12-17
+- **Rejected: Bluetooth as a second link.** AirDrop finds peers over Bluetooth LE and moves data over Wi-Fi
+  (AWDL), not both at once. BLE on iOS 10 gives ~100–200 kbit/s (GATT only; L2CAP channels from iOS 11;
+  classic Bluetooth is closed to apps) against 0.5–9 Mbit/s of video; Bluetooth shares the radio with
+  2.4 GHz Wi-Fi; this iPad's BTServer crashes every 10–20 s while the AirPods Pro are near (seen
+  2026-12-17 22:58: six crashes in 100 s; iOS 10 does not know them, `isAppleAudioDevice 0`); and a new
+  transport with pairing on every host. A side channel for discovery or "Wi-Fi is gone" would gain little:
+  a session is ready in 40–100 ms.
+- **Rejected: a direct Wi-Fi link to the Mac.** macOS dropped ad hoc networks (Big Sur); Internet Sharing
+  over Wi-Fi needs another uplink (Ethernet) and takes the Mac off the home Wi-Fi, set up by hand, no API;
+  AWDL is left alone by decision; the iPad's own hotspot needs a carrier SIM. The gain (each packet crosses
+  the air once) comes as well from the Mac on Ethernet to the router, plus the iPad on 5 GHz.
+
 ### 2026-12-16
 - **"Disconnect" over the cable works** (checked 21:03: redial refused, host left the cable alone; replug / pick brings it back). It never held: the host redialed the cable
   0.3 s later (20:52:08, ended and accepted in the same second). Now the client refuses that one redial
