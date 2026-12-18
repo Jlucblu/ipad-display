@@ -1,7 +1,7 @@
 //! Pairing and encryption for network connections — see "Secure channel" in PROTOCOL.md.
 //! Crypto is Monocypher (the same C file the iPad app compiles): X25519, XChaCha20-Poly1305, BLAKE2b.
 use crate::conn::Conn;
-use crate::protocol::{c2h, h2c, read_frame, read_msg, write_msg};
+use crate::protocol::{c2h, h2c, read_frame, read_msg, write_msg, Payload};
 use anyhow::{bail, Context, Result};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -143,7 +143,7 @@ impl Cipher {
     }
 
     /// Decrypts a frame body in place; returns (type, payload).
-    pub fn open(&mut self, mut body: Vec<u8>) -> Result<(u8, Vec<u8>)> {
+    pub fn open(&mut self, mut body: Vec<u8>) -> Result<(u8, Payload)> {
         if body.len() < 1 + TAG {
             bail!("encrypted message too short");
         }
@@ -160,8 +160,7 @@ impl Cipher {
             bail!("message failed authentication");
         }
         body.truncate(plain_len);
-        let ty = body.remove(0);
-        Ok((ty, body))
+        Ok(Payload::split(body))
     }
 }
 
@@ -246,7 +245,7 @@ pub struct Rx {
 }
 
 impl Rx {
-    pub fn recv(&mut self) -> Result<(u8, Vec<u8>)> {
+    pub fn recv(&mut self) -> Result<(u8, Payload)> {
         match &mut self.cipher {
             None => read_msg(&mut *self.conn),
             Some(c) => {
@@ -438,6 +437,21 @@ impl Security {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_keeps_payload_in_place() {
+        let key = [7; 32];
+        let mut tx = Cipher::new(&key);
+        let mut rx = Cipher::new(&key);
+        for data in [b"frame".as_slice(), b""] {
+            let body = tx.seal(42, &[data])[4..].to_vec();
+            let start = body[1..].as_ptr();
+            let (ty, payload) = rx.open(body).unwrap();
+            assert_eq!(ty, 42);
+            assert_eq!(&payload[..], data);
+            assert_eq!(payload.as_ptr(), start);
+        }
+    }
 
     struct TestDir(PathBuf);
 

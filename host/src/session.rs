@@ -147,7 +147,7 @@ impl RateControl {
             self.wifi_next(w, starving)
         } else if w.dropped > 0 || w.overflow > 0 || w.p95_ms > self.congested_ms || starving {
             self.calm = 0;
-            (self.cur * self.backoff / 100).max(Self::MIN_KBPS)
+            (self.cur * self.backoff / 100).max(Self::MIN_KBPS.min(self.max))
         } else if w.p95_ms < self.calm_ms {
             self.calm += 1;
             if self.calm >= self.calm_needed { (self.cur * (100 + self.grow) / 100).min(self.max) } else { self.cur }
@@ -179,7 +179,7 @@ impl RateControl {
             || (w.p95_ms > self.congested_ms && queue > Self::SLOW_QUEUE_MS);
         if congested {
             self.calm = 0;
-            (self.cur * self.backoff / 100).max(Self::MIN_KBPS)
+            (self.cur * self.backoff / 100).max(Self::MIN_KBPS.min(self.max))
         } else if w.dropped > 0 {
             self.calm = 0;
             if self.losses.iter().filter(|&&l| l).count() >= Self::LOSS_SECS {
@@ -522,7 +522,7 @@ pub fn run(
     crate::knock::session_started();
     let left = AtomicBool::new(false); // the iPad said it is leaving for another computer
     let _ended = Ended { peer, device: &device, link, left: &left };
-    crate::platform::set_status(crate::platform::Status::Connected(&device, if link == Link::Usb { "USB" } else { "Wi-Fi" }));
+    crate::platform::set_status(crate::platform::Status::Connected(&device, link.label()));
     // GNOME refuses new screencast sessions while the screen is locked: keep the link, let the iPad go
     // dark (SLEEP) and try again every second until the screen is unlocked or the iPad goes away
     let mut waiting = false;
@@ -570,7 +570,7 @@ pub fn run(
     let media = Media { udp: &udp, udp_seq: AtomicU64::new(0), key: udp_key, up_key, peer: peer_addr, input: Mutex::new(InputMerge::default()) };
     let alive = AtomicBool::new(true);
     let stats = Mutex::new(Stats {
-        link: if link == Link::Usb { "USB" } else { "Wi-Fi" },
+        link: link.label(),
         size: (params.width, params.height),
         ..Default::default()
     });
@@ -587,7 +587,7 @@ pub fn run(
             r
         });
         let inp = sc.spawn(|| input_loop(&media, stream, &stats, &writer, &alive));
-        let res = writer_loop(&writer, rx, sink, stream, &stats, &alive, &params, hello.russian, &udp, wifi_kbps, &audio, &mut audio_seen);
+        let res = writer_loop(&writer, rx, sink, stream, &stats, &alive, &params, hello.russian, &udp, link, wifi_kbps, &audio, &mut audio_seen);
         alive.store(false, Ordering::SeqCst);
         writer.lock().unwrap().conn.shutdown_conn();
         let rres = rd.join().unwrap_or_else(|_| bail!("reader thread panicked"));
@@ -815,6 +815,7 @@ fn writer_loop(
     p: &StreamParams,
     client_ru: bool,
     udp: &Mutex<Option<UdpTx>>,
+    link: Link,
     wifi_kbps: u32,
     audio: &Audio,
     audio_seen: &mut u64,
@@ -824,7 +825,7 @@ fn writer_loop(
     let mut frame_id: u32 = 0;
     let mut waiting_key = true;
     let mut next_report = now_us() + 1_000_000;
-    let wifi = stats.lock().unwrap().link == "Wi-Fi";
+    let wifi = link == Link::Net;
     let mut ping = if wifi { PingPlan::wifi() } else { PingPlan::usb() };
     let t_start = std::time::Instant::now();
     let mut first_frame = true;
@@ -1222,6 +1223,21 @@ mod tests {
         assert_eq!(positional_mods(1 | 0x10), if mac { 1 | 4 } else { 1 | 8 }); // ctrl + ⊞/⌥
         assert_eq!(positional_mods(0x20), if mac { 8 } else { 4 }); // ⌘ / Alt
         assert_eq!(positional_mods(8), 8); // older clients: unchanged
+    }
+
+    #[test]
+    fn rate_control_respects_low_cap() {
+        for mut rc in [RateControl::new(1000), RateControl::for_wifi(1000)] {
+            let calm = Window { rtt_ms: 10.0, ..w(60, 10.0, 0) };
+            rc.update(Window { overflow: 1, ..calm });
+            assert!(rc.cur <= rc.max);
+            rc.cur = 990;
+            for _ in 0..rc.calm_needed {
+                rc.update(calm);
+                assert!(rc.cur <= rc.max);
+            }
+            assert_eq!(rc.cur, rc.max);
+        }
     }
 
     #[test]

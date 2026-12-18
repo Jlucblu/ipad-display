@@ -307,12 +307,32 @@ fn fit_level42(w: u32, h: u32, fps: u32) -> (u32, u32) {
         }
         ew -= 16;
     }
-    (w / 2, h / 2) // no multiple-of-16 size for this aspect ratio: just halve it
+    // No exact match. Start at half size and round the scaled height down to whole blocks.
+    let mut ew = w / 32 * 16;
+    while ew >= 16 {
+        let eh = ((ew as u64 * h as u64 / w as u64) as u32 / 16 * 16).max(16);
+        if fits_level42(ew, eh, fps) {
+            return (ew, eh);
+        }
+        ew -= 16;
+    }
+    (16, 16)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unusual_hidpi_sizes_fit_level42() {
+        for (w, h) in [(1920, 1201), (1439, 2160)] {
+            let (ew, eh) = fit_level42(w * 2, h * 2, 60);
+            assert!(fits_level42(ew, eh, 60), "{ew}x{eh}");
+            assert!(ew > 0 && eh > 0);
+            assert_eq!((ew % 16, eh % 16), (0, 0));
+            assert!((ew * h).abs_diff(eh * w) < 16 * w.max(h));
+        }
+    }
 
     #[test]
     fn ipad4_retina_fits_level42() {

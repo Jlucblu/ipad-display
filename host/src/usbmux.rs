@@ -3,6 +3,7 @@
 use crate::conn::Conn;
 use anyhow::{anyhow, bail, Context, Result};
 use plist::{Dictionary, Value};
+use std::time::Duration;
 
 pub struct Device {
     pub id: u64,
@@ -34,6 +35,7 @@ fn request(kind: &str) -> Dictionary {
 }
 
 fn send(c: &mut dyn Conn, tag: u32, d: Dictionary) -> Result<()> {
+    c.set_read_timeout_conn(Some(Duration::from_secs(5)))?;
     let mut body = Vec::new();
     plist::to_writer_xml(&mut body, &Value::Dictionary(d))?;
     let mut buf = Vec::with_capacity(16 + body.len());
@@ -84,7 +86,10 @@ pub fn connect_id(id: u64, port: u16) -> Result<Box<dyn Conn>> {
     send(&mut *c, 2, req)?;
     let resp = recv(&mut *c)?;
     match resp.get("Number").and_then(|v| v.as_unsigned_integer()) {
-        Some(0) => Ok(c),
+        Some(0) => {
+            c.set_read_timeout_conn(None)?;
+            Ok(c)
+        }
         Some(3) => bail!("port {port} on the iPad is closed — the app is not running"),
         other => bail!("usbmux Connect: code {other:?}"),
     }

@@ -71,10 +71,25 @@ pub fn read_frame(r: &mut dyn Read) -> Result<Vec<u8>> {
     Ok(body)
 }
 
-pub fn read_msg(r: &mut dyn Read) -> Result<(u8, Vec<u8>)> {
-    let mut body = read_frame(r)?;
-    let ty = body.remove(0);
-    Ok((ty, body))
+/// Owns the frame so the payload can stay in place after the type byte.
+pub struct Payload(Vec<u8>);
+
+impl Payload {
+    pub fn split(body: Vec<u8>) -> (u8, Self) {
+        (body[0], Self(body))
+    }
+}
+
+impl std::ops::Deref for Payload {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0[1..]
+    }
+}
+
+pub fn read_msg(r: &mut dyn Read) -> Result<(u8, Payload)> {
+    Ok(Payload::split(read_frame(r)?))
 }
 
 pub struct Hello {
