@@ -33,6 +33,9 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     NSTimer *_retry;
     NSDate *_lastAutoAttempt;
     UILabel *_stats;
+    NSDictionary *_overlayAttributes;
+    NSAttributedString *_timerIcon, *_batteryIcon;
+    int _batteryIconKey;
     NSString *_statsText;   // the host's last statistics line
     BOOL _statsHidden;      // the user turned the overlay off (remembered)
     IPDTouchMouse *_mouse;
@@ -640,11 +643,13 @@ static const NSTimeInterval kBackgroundGrace = 30;
 // Top left the host's line; top right the disconnect timer (when set) and the battery: a bolt while the
 // iPad charges, otherwise its level. Text only, with a shadow to read over the picture.
 - (NSDictionary *)overlayAttributes {
+    if (_overlayAttributes) return _overlayAttributes;
     NSShadow *sh = [NSShadow new];
     sh.shadowColor = [UIColor colorWithWhite:0 alpha:0.9];
     sh.shadowOffset = CGSizeMake(0, 1);
     sh.shadowBlurRadius = 2;
-    return @{NSFontAttributeName: _stats.font, NSForegroundColorAttributeName: _stats.textColor, NSShadowAttributeName: sh};
+    _overlayAttributes = @{NSFontAttributeName: _stats.font, NSForegroundColorAttributeName: _stats.textColor, NSShadowAttributeName: sh};
+    return _overlayAttributes;
 }
 
 - (NSAttributedString *)overlayIcon:(void (^)(CGContextRef c, CGFloat w, CGFloat h))draw w:(CGFloat)w h:(CGFloat)h {
@@ -664,6 +669,13 @@ static const NSTimeInterval kBackgroundGrace = 30;
     [self showCorner];
 }
 
+// The battery icon is drawn again only when what it shows changes: charging, or the level in percent.
+static int batteryIconKey(double level, bool charging) {
+    if (charging) return -2; // a bolt only
+    if (level < 0) return -1;
+    return (int)lround(level * 100);
+}
+
 - (void)showCorner {
     if (!_statsText) {
         _corner.attributedText = nil;
@@ -679,13 +691,25 @@ static const NSTimeInterval kBackgroundGrace = 30;
     if (phase == IPD_SLEEP_WAITING || phase == IPD_SLEEP_WARNING) {
         char t[16];
         ipd_sleep_format(left, t, sizeof t);
-        [s appendAttributedString:[self overlayIcon:^(CGContextRef c, CGFloat w, CGFloat h) { ipd_icon_timer(c, w, color); } w:12 h:12]];
+        if (!_timerIcon) {
+            _timerIcon = [self overlayIcon:^(CGContextRef c, CGFloat w, CGFloat h) {
+                ipd_icon_timer(c, w, color);
+            } w:12 h:12];
+        }
+        [s appendAttributedString:_timerIcon];
         [s appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@" %s   ", t] attributes:a]];
     }
     UIDevice *d = UIDevice.currentDevice;
     BOOL charging = d.batteryState == UIDeviceBatteryStateCharging;
     double level = d.batteryState == UIDeviceBatteryStateUnknown ? -1 : d.batteryLevel;
-    [s appendAttributedString:[self overlayIcon:^(CGContextRef c, CGFloat w, CGFloat h) { ipd_icon_battery(c, w, h, color, level, charging); } w:22 h:11]];
+    int key = batteryIconKey(level, charging);
+    if (!_batteryIcon || key != _batteryIconKey) {
+        _batteryIcon = [self overlayIcon:^(CGContextRef c, CGFloat w, CGFloat h) {
+            ipd_icon_battery(c, w, h, color, level, charging);
+        } w:22 h:11];
+        _batteryIconKey = key;
+    }
+    [s appendAttributedString:_batteryIcon];
     _corner.attributedText = s;
     [self.view setNeedsLayout];
 }

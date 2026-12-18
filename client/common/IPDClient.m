@@ -925,7 +925,10 @@ static BOOL isLoopbackPeer(int fd) {
                     if (!started) { started = YES; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, secure ? &wifi : &normal, sizeof normal); }
                     [self handleConfig:pl length:plen];
                     break;
-                case H2C_FRAME: if (!_udpMedia) [self handleFrame:pl length:plen]; break;
+                case H2C_FRAME:
+                    if (!_udpMedia && plen >= 5)
+                        [self handleFrame:rd32(pl) flags:pl[4] data:pl + 5 length:plen - 5];
+                    break;
                 case H2C_PING: if (plen >= 8) [self send:C2H_PONG payload:pl length:8]; break;
                 case H2C_STATS: {
                     NSString *s = [[NSString alloc] initWithBytes:pl length:plen encoding:NSUTF8StringEncoding];
@@ -1088,19 +1091,10 @@ static void udpLog(void *ctx, const char *message) {
         const uint8_t *sps, *pps;
         size_t spsLen, ppsLen, cfgLen;
         if (!ipd_split_config(d, len, &sps, &spsLen, &pps, &ppsLen, &cfgLen)) return;
-        uint8_t *cfg = malloc(4 + cfgLen); // handleConfig wants u16 w · u16 h · sets
-        memset(cfg, 0, 4);
-        memcpy(cfg + 4, d, cfgLen);
-        [self handleConfig:cfg length:4 + cfgLen];
-        free(cfg);
+        [self setFormatWithSPS:sps length:spsLen pps:pps length:ppsLen];
         d += cfgLen; len -= cfgLen;
     }
-    uint8_t *frame = malloc(5 + len); // handleFrame wants u32 frame_id · u8 flags · AVCC
-    wr32(frame, frameId);
-    frame[4] = flags & (IPD_FLAG_KEY | IPD_FLAG_RECOVERY);
-    memcpy(frame + 5, d, len);
-    [self handleFrame:frame length:5 + len];
-    free(frame);
+    [self handleFrame:frameId flags:flags & (IPD_FLAG_KEY | IPD_FLAG_RECOVERY) data:d length:len];
 }
 
 - (void)udpLoop:(int)fd run:(IPDUdpRun *)run {
@@ -1179,19 +1173,29 @@ static void udpLog(void *ctx, const char *message) {
 }
 
 - (void)handleConfig:(const uint8_t *)p length:(size_t)n {
+    if (n < 4) return; // skip width and height
+    const uint8_t *sps, *pps;
+    size_t spsLen, ppsLen, cfgLen;
+    if (!ipd_split_config(p + 4, n - 4, &sps, &spsLen, &pps, &ppsLen, &cfgLen)) return;
+    [self setFormatWithSPS:sps length:spsLen pps:pps length:ppsLen];
+}
+
+static bool matchesParameterSet(CMVideoFormatDescriptionRef fmt, size_t index, const uint8_t *data, size_t len) {
+    const uint8_t *bytes;
+    size_t size;
+    return CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, index, &bytes, &size, NULL, NULL) == noErr
+        && size == len && memcmp(bytes, data, len) == 0;
+}
+
+- (void)setFormatWithSPS:(const uint8_t *)sps length:(size_t)spsLen pps:(const uint8_t *)pps length:(size_t)ppsLen {
     pthread_mutex_lock(&_decodeLock);
-    [self decodeConfig:p length:n];
+    if (!_fmt || !matchesParameterSet(_fmt, 0, sps, spsLen) || !matchesParameterSet(_fmt, 1, pps, ppsLen)) {
+        [self createFormatWithSPS:sps length:spsLen pps:pps length:ppsLen];
+    }
     pthread_mutex_unlock(&_decodeLock);
 }
 
-- (void)decodeConfig:(const uint8_t *)p length:(size_t)n {
-    if (n < 6) return;
-    size_t spsLen = rd16(p + 4);
-    if (n < 6 + spsLen + 2) return;
-    const uint8_t *sps = p + 6;
-    size_t ppsLen = rd16(p + 6 + spsLen);
-    if (n < 8 + spsLen + ppsLen) return;
-    const uint8_t *pps = p + 8 + spsLen;
+- (void)createFormatWithSPS:(const uint8_t *)sps length:(size_t)spsLen pps:(const uint8_t *)pps length:(size_t)ppsLen {
     const uint8_t *sets[2] = {sps, pps};
     size_t sizes[2] = {spsLen, ppsLen};
     CMVideoFormatDescriptionRef fmt = NULL;
@@ -1199,23 +1203,18 @@ static void udpLog(void *ctx, const char *message) {
     if (st != noErr) { NSLog(@"ipd: format description error %d", (int)st); return; }
     if (_fmt) CFRelease(_fmt);
     _fmt = fmt;
-    NSLog(@"ipd: video %ux%u", rd16(p), rd16(p + 2));
+    CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(fmt);
+    NSLog(@"ipd: video %dx%d", (int)dims.width, (int)dims.height);
 }
 
 // Called by the TCP reader and the UDP thread (one hands over to the other): one frame at a time.
-- (void)handleFrame:(const uint8_t *)p length:(size_t)n {
+- (void)handleFrame:(uint32_t)frameId flags:(uint8_t)flags data:(const uint8_t *)data length:(size_t)len {
     pthread_mutex_lock(&_decodeLock);
-    [self decodeFrame:p length:n];
+    [self decodeFrame:frameId flags:flags data:data length:len];
     pthread_mutex_unlock(&_decodeLock);
 }
 
-- (void)decodeFrame:(const uint8_t *)p length:(size_t)n {
-    if (n < 5) return;
-    uint32_t frameId = rd32(p);
-    uint8_t flags = p[4];
-    const uint8_t *data = p + 5;
-    size_t len = n - 5;
-
+- (void)decodeFrame:(uint32_t)frameId flags:(uint8_t)flags data:(const uint8_t *)data length:(size_t)len {
     pthread_mutex_lock(&_keyLock);
     if (_paused) { pthread_mutex_unlock(&_keyLock); return; } // the layer fails if fed in the background
     if (_layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
