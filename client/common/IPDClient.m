@@ -60,12 +60,25 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
 - (void)reassemblyWantsKeyframe;
 @end
 
+// One run of the UDP thread: its own stop flag and "done" signal, so stopping one never touches the next.
+@interface IPDUdpRun : NSObject {
+@public
+    volatile BOOL stop;
+    dispatch_semaphore_t done;
+}
+@end
+@implementation IPDUdpRun
+@end
+
 @implementation IPDClient {
     AVSampleBufferDisplayLayer *_layer;
     uint16_t _port;
     BOOL _loopback;
     // _lock guards every field marked "lock"; _cond is signalled on resume and when a session ends.
     pthread_mutex_t _lock;
+    // taken before _lock: one sealed message at a time on the session socket. A write that blocks (the
+    // host stopped reading) holds only this, so suspend/disconnect can still shut the socket down.
+    pthread_mutex_t _writeLock;
     pthread_cond_t _cond;
     int _fd;                  // lock: socket of the active session, -1 if none
     int _listenFd;            // lock
@@ -77,33 +90,34 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     BOOL _sessionUSB;         // lock
     BOOL _hasSessionHost;     // lock
     uint8_t _sessionHost[32]; // lock: the active computer's key
-    IPDCipher _tx;            // lock
+    IPDCipher _tx;            // set under _lock while no session runs; sealed with under _writeLock
     IPDCipher _rx;            // session thread only
-    CMVideoFormatDescriptionRef _fmt; // session thread only
+    CMVideoFormatDescriptionRef _fmt; // under _decodeLock: the TCP reader and the UDP thread both decode
+    pthread_mutex_t _decodeLock;
     IPDKeyWait _keyWait; // under _keyLock: the TCP reader and the UDP thread both decode
     pthread_mutex_t _keyLock;
     BOOL _firstShown; // session thread: log the first frame handed to the display
     BOOL _paused;     // under _keyLock: in the background with the session kept, frames are dropped
     IPDAudioPlayer *_audio;
-    // UDP media (network sessions): while _udpMedia is set, video arrives on the UDP thread only
+    // UDP media (network sessions): once the host's first datagram arrived, video comes on the UDP thread
+    // only (until then, and after a fallback, over TCP)
     volatile BOOL _udpMedia;
-    volatile BOOL _udpStop;
+    IPDUdpRun *_udpRun;       // session thread: the running UDP thread, nil if none
     volatile double _udpReadyAt; // when the host confirmed UDP (0 = not yet): starts the fallback clock
     volatile double _udpRetryAt; // fell back to TCP: offer UDP again at this time (0 = no retry pending)
     uint8_t _udpKey[32];
-    dispatch_semaphore_t _udpDone;
     // input over UDP: datagrams to the host's media port, learnt from its first datagram. Moves,
     // frame acknowledgements and NACKs leave TCP once the host confirms (one lost TCP segment would
     // hold up all of them behind it for a retransmission).
     pthread_mutex_t _upLock;
     int _udpFd;                       // under _upLock: the media socket, -1 without one
-    struct sockaddr_storage _udpHost; // set before _udpHostKnown
-    volatile BOOL _udpHostKnown;
+    struct sockaddr_storage _udpHost; // under _upLock
+    volatile BOOL _udpHostKnown;      // set under _upLock, with _udpHost
     volatile BOOL _udpInput;          // the host confirmed that it gets them
     volatile BOOL _shownAt;           // ... and takes "shown at" datagrams (frame id + our clock)
     uint8_t _upKey[32];               // under _upLock
-    uint64_t _upSeq;                  // under _upLock
-    IPDPresses _presses;              // under _upLock
+    uint64_t _upSeq;                  // under _upLock: goes on across UDP setups (one key per session)
+    IPDPresses _presses;              // under _upLock: cleared for each session
     uint16_t _lastX, _lastY;          // under _upLock: the latest pointer position
     NSMutableArray<NSString *> *_pendingLog; // @synchronized(self)
 }
@@ -117,6 +131,8 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
         _listenFd = -1;
         _maxFps = 60;
         pthread_mutex_init(&_lock, NULL);
+        pthread_mutex_init(&_writeLock, NULL);
+        pthread_mutex_init(&_decodeLock, NULL);
         pthread_mutex_init(&_keyLock, NULL);
         pthread_mutex_init(&_upLock, NULL);
         _udpFd = -1;
@@ -156,19 +172,31 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
     return s;
 }
 
-- (void)send:(uint8_t)type payload:(const uint8_t *)p length:(size_t)n {
+// One session message, sealed when the session is encrypted. NO if it could not be written whole.
+static BOOL writeSessionMsg(int fd, IPDCipher *tx, BOOL secure, uint8_t type, const uint8_t *p, size_t n) {
     uint8_t buf[512]; // the largest message is a log line (400 bytes)
-    if (n + 5 + 16 > sizeof buf) return;
+    if (n + 5 + 16 > sizeof buf) return YES; // never sent: not the connection's fault
     buf[4] = type;
     if (n) memcpy(buf + 5, p, n);
+    size_t body = n + 1;
+    if (secure) { ipd_cipher_seal(tx, buf + 4, body); body += 16; }
+    wr32(buf, (uint32_t)body);
+    return writeFully(fd, buf, body + 4);
+}
+
+- (void)send:(uint8_t)type payload:(const uint8_t *)p length:(size_t)n {
+    pthread_mutex_lock(&_writeLock);
     pthread_mutex_lock(&_lock);
-    if (_fd >= 0 && _ready) { // nothing goes out before the handshake is done
-        size_t body = n + 1;
-        if (_secure) { ipd_cipher_seal(&_tx, buf + 4, body); body += 16; }
-        wr32(buf, (uint32_t)body);
-        writeFully(_fd, buf, body + 4);
-    }
+    int fd = _fd >= 0 && _ready ? _fd : -1; // nothing goes out before the handshake and HELLO
+    BOOL secure = _secure;
     pthread_mutex_unlock(&_lock);
+    // the session cannot end under us: its end takes _writeLock before it lets go of the socket
+    if (fd >= 0 && !writeSessionMsg(fd, &_tx, secure, type, p, n)) {
+        // half a sealed message on the wire would break every one after it (and a full send buffer
+        // means the host stopped reading): end the session
+        shutdown(fd, SHUT_RDWR);
+    }
+    pthread_mutex_unlock(&_writeLock);
 }
 
 // NSLog, and the same line to the host's log (visible even over Wi-Fi without a cable). Lines from
@@ -224,11 +252,11 @@ static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0x
 
 // One datagram to the host; NO when UDP is not up (USB, before the host's first datagram, fallback).
 - (BOOL)sendUp:(const uint8_t *)body length:(size_t)n {
-    if (!_udpMedia || !_udpHostKnown || n > 128) return NO;
+    if (!_udpMedia || n > 128) return NO;
     uint8_t dg[8 + 128 + 16];
     pthread_mutex_lock(&_upLock);
     BOOL ok = NO;
-    if (_udpFd >= 0) {
+    if (_udpFd >= 0 && _udpHostKnown) {
         size_t len = ipd_seal_datagram(_upKey, _upSeq++, body, n, dg);
         ok = sendto(_udpFd, dg, len, 0, (const struct sockaddr *)&_udpHost, _udpHost.ss_len) == (ssize_t)len;
     }
@@ -415,6 +443,10 @@ static void tuneSocket(int fd) {
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
     struct timeval tv = {5, 0}; // the host pings every 100 ms; 5 s of silence = dead link
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    // a send blocks only once the buffer is full (the host has read nothing for a long while): give up
+    // then instead of holding the caller (often the main thread)
+    struct timeval stv = {3, 0};
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof stv);
 }
 
 - (int)openListener {
@@ -650,22 +682,44 @@ static BOOL isLoopbackPeer(int fd) {
 
     // take over: end the current session (if any) and wait until it has cleaned up
     pthread_mutex_lock(&_lock);
-    if (_suspended) { pthread_mutex_unlock(&_lock); close(fd); [self logLater:@"connection dropped: the app is in the background"]; return; }
     double waitFrom = nowSec();
-    while (_fd >= 0) {
+    NSString *dropped = nil;
+    for (;;) {
+        // checked again after every wait: the app may have gone to the background meanwhile, and a
+        // session may have started (a cable) that an automatic return must not replace
+        if (_suspended) { dropped = @"connection dropped: the app is in the background"; break; }
+        if (_fd < 0) break;
+        if (outgoing && !byUser) { dropped = @"automatic return dropped: another session started meanwhile"; break; }
         shutdown(_fd, SHUT_RDWR);
         pthread_cond_wait(&_cond, &_lock);
+    }
+    if (dropped) {
+        pthread_mutex_unlock(&_lock);
+        ipd_cipher_wipe(&tx);
+        ipd_cipher_wipe(&rx);
+        close(fd);
+        [self logLater:dropped];
+        return;
     }
     double waited = nowSec() - waitFrom;
     _keepPicture = NO; // the previous session has cleaned up (it read the flag)
     _fd = fd;
     _secure = !usb;
-    _tx = tx;
+    _tx = tx; // no message of the previous session is being sealed: its end held _writeLock
     _sessionUSB = usb;
     _hasSessionHost = YES;
     memcpy(_sessionHost, hostKey, 32);
     _rx = rx;
+    pthread_mutex_lock(&_upLock);
+    memset(&_presses, 0, sizeof _presses); // numbered from 0 again: the host must not replay the last session's
+    _upSeq = 0; // a new key
+    pthread_mutex_unlock(&_upLock);
+    // HELLO first: the host takes nothing else before it, and send: waits for _ready
+    uint8_t hello[9];
+    [self hello:hello];
+    BOOL helloSent = writeSessionMsg(fd, &_tx, _secure, C2H_HELLO, hello, sizeof hello);
     _ready = YES;
+    if (!helloSent) shutdown(fd, SHUT_RDWR);
     pthread_mutex_unlock(&_lock);
     [self logLater:[NSString stringWithFormat:@"session started (%@, %@%@)", usb ? @"USB" : @"Wi-Fi", hostName,
                     waited > 0.3 ? [NSString stringWithFormat:@", after waiting %.1f s for the previous one to end", waited] : @""]];
@@ -678,6 +732,7 @@ static BOOL isLoopbackPeer(int fd) {
     [self status:@""];
     @autoreleasepool { [self serve:fd]; }
 
+    pthread_mutex_lock(&_writeLock); // a message being written finishes first (the socket is shut down)
     pthread_mutex_lock(&_lock);
     _ready = NO;
     _secure = NO;
@@ -689,6 +744,7 @@ static BOOL isLoopbackPeer(int fd) {
     BOOL keep = _keepPicture;
     pthread_cond_broadcast(&_cond);
     pthread_mutex_unlock(&_lock);
+    pthread_mutex_unlock(&_writeLock);
     close(fd);
 
     AVSampleBufferDisplayLayer *layer = _layer;
@@ -801,19 +857,7 @@ static BOOL isLoopbackPeer(int fd) {
     return paired;
 }
 
-// The session loop: HELLO, then video, audio and control until the connection ends.
-- (void)serve:(int)fd {
-    pthread_mutex_lock(&_keyLock);
-    _keyWait.waiting = YES;
-    _keyWait.needKeyframe = YES; // a new decoder: no references yet
-    pthread_mutex_unlock(&_keyLock);
-    _firstShown = NO;
-    if (_fmt) { CFRelease(_fmt); _fmt = NULL; }
-    pthread_mutex_lock(&_lock);
-    BOOL secure = _secure;
-    pthread_mutex_unlock(&_lock);
-
-    uint8_t hello[9];
+- (void)hello:(uint8_t[9])hello {
     wr16(hello, IPD_PROTOCOL_VERSION);
     wr16(hello + 2, _screenWidth);
     wr16(hello + 4, _screenHeight);
@@ -823,7 +867,23 @@ static BOOL isLoopbackPeer(int fd) {
     // flags: bit 0 — play system audio, bit 1 — Opus decoded here, bit 2 — recovery frames understood,
     // bit 3 — low latency preferred (a smaller stream)
     hello[8] = (_audioEnabled ? 1 : 0) | 2 | 4 | (_lowLatency ? 8 : 0);
-    [self send:C2H_HELLO payload:hello length:sizeof hello];
+}
+
+// The session loop: video, audio and control until the connection ends (HELLO is already out).
+- (void)serve:(int)fd {
+    pthread_mutex_lock(&_keyLock);
+    _keyWait.waiting = YES;
+    _keyWait.needKeyframe = YES; // a new decoder: no references yet
+    pthread_mutex_unlock(&_keyLock);
+    _firstShown = NO;
+    pthread_mutex_lock(&_decodeLock);
+    if (_fmt) { CFRelease(_fmt); _fmt = NULL; }
+    pthread_mutex_unlock(&_decodeLock);
+    pthread_mutex_lock(&_lock);
+    BOOL secure = _secure;
+    pthread_mutex_unlock(&_lock);
+
+    // HELLO went out as the session started (handleConnection)
     _udpRetryAt = 0;
     if (secure) [self startUdpBeside:fd];
     [self flushPendingLog];
@@ -962,17 +1022,18 @@ static void udpLog(void *ctx, const char *message) {
     pthread_mutex_lock(&_upLock);
     ipd_udp_key(_upKey, txKey);
     ipd_wipe(txKey, 32);
-    _upSeq = 0;
-    _udpFd = fd;
-    pthread_mutex_unlock(&_upLock);
+    _udpFd = fd; // _upSeq goes on: the key is the session's, and a seq must not come twice
     _udpHostKnown = NO;
+    pthread_mutex_unlock(&_upLock);
     _udpInput = NO;
     _shownAt = NO;
-    _udpStop = NO;
     _udpReadyAt = 0;
-    _udpMedia = YES; // from now on the TCP reader ignores video
-    _udpDone = dispatch_semaphore_create(0);
-    NSThread *t = [[NSThread alloc] initWithBlock:^{ [self udpLoop:fd]; }];
+    // video keeps coming over TCP until the host's first datagram: if the host cannot set up UDP it
+    // stays on TCP, and the screen must not go black
+    IPDUdpRun *run = [IPDUdpRun new];
+    run->done = dispatch_semaphore_create(0);
+    _udpRun = run;
+    NSThread *t = [[NSThread alloc] initWithBlock:^{ [self udpLoop:fd run:run]; }];
     t.qualityOfService = NSQualityOfServiceUserInteractive;
     t.name = @"ipd.udp";
     [t start];
@@ -982,12 +1043,28 @@ static void udpLog(void *ctx, const char *message) {
 }
 
 - (void)stopUdp {
-    if (!_udpDone) return;
-    _udpStop = YES;
-    dispatch_semaphore_wait(_udpDone, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
-    _udpDone = nil;
+    IPDUdpRun *run = _udpRun;
+    if (!run) return;
+    run->stop = YES;
+    // it wakes every 20 ms; should it hang in a send, it still finds its own run and touches nothing of
+    // the next one
+    if (dispatch_semaphore_wait(run->done, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) != 0)
+        [self remoteLog:@"the UDP thread did not stop within 3 s"];
+    _udpRun = nil;
     _udpMedia = NO;
+    _udpInput = NO;
+    pthread_mutex_lock(&_upLock);
+    _udpHostKnown = NO;
+    pthread_mutex_unlock(&_upLock);
     ipd_wipe(_udpKey, 32);
+}
+
+// UDP is not getting through, or its socket failed: media back to TCP, UDP offered again in 15 s.
+- (void)udpFallBack:(NSString *)why at:(double)t {
+    [self remoteLog:@"%@ — back to TCP, retrying in 15 s", why];
+    _udpMedia = NO;
+    _udpRetryAt = t + 15;
+    [self send:C2H_UDP_OFF payload:NULL length:0];
 }
 
 - (void)sendNack:(uint32_t)frameId missing:(const uint16_t *)missing count:(uint16_t)count {
@@ -1028,7 +1105,7 @@ static void udpLog(void *ctx, const char *message) {
     free(frame);
 }
 
-- (void)udpLoop:(int)fd {
+- (void)udpLoop:(int)fd run:(IPDUdpRun *)run {
     IPDReasm *reasm = ipd_reasm_new((IPDReasmSink){(__bridge void *)self, udpDeliver, udpNack, udpKeyframeRequest, udpLost, udpLog}, nowSec());
     uint8_t key[32];
     memcpy(key, _udpKey, 32);
@@ -1037,18 +1114,22 @@ static void udpLog(void *ctx, const char *message) {
     uint32_t lastAudio = 0, audioLate = 0, audioGaps = 0, audioMissing = 0;
     double audioReportAt = nowSec() + 10;
 
-    while (!_udpStop) {
+    while (!run->stop) {
         struct sockaddr_storage from;
         socklen_t fromLen = sizeof from;
         ssize_t n = recvfrom(fd, dg, sizeof dg, 0, (struct sockaddr *)&from, &fromLen);
         double t = nowSec();
         uint8_t *b; size_t bl;
         if (n > 0 && ipd_open_datagram(key, dg, (size_t)n, &b, &bl)) {
-            anything = YES;
-            if (!_udpHostKnown) { // where input goes: the port the host's media comes from
+            if (!anything) {
+                anything = YES;
+                // where input goes: the port the host's media comes from
+                pthread_mutex_lock(&_upLock);
                 memcpy(&_udpHost, &from, sizeof from);
                 _udpHost.ss_len = (uint8_t)fromLen;
                 _udpHostKnown = YES;
+                pthread_mutex_unlock(&_upLock);
+                _udpMedia = YES; // from now on the TCP reader ignores video
             }
             if (bl > 5 && b[0] == 3) { // audio: play in order, skip duplicates and late ones
                 uint32_t seq = rd32(b + 1);
@@ -1064,17 +1145,15 @@ static void udpLog(void *ctx, const char *message) {
                 ipd_reasm_datagram(reasm, b, bl, t);
             }
         } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            [self udpFallBack:[NSString stringWithFormat:@"UDP socket failed (%s)", strerror(errno)] at:t];
             break;
         }
 
         if (!anything) {
             // the host may need seconds to set up capture: count from its UDP_READY, not from HELLO
             double ready = _udpReadyAt;
-            if (ready > 0 && t - ready > 2.0) { // nothing ever arrived (firewall?): back to TCP
-                [self remoteLog:@"no UDP from the host — back to TCP, retrying in 15 s"];
-                _udpMedia = NO;
-                _udpRetryAt = t + 15;
-                [self send:C2H_UDP_OFF payload:NULL length:0];
+            if (ready > 0 && t - ready > 2.0) { // nothing ever arrived (firewall?)
+                [self udpFallBack:@"no UDP from the host" at:t];
                 break;
             }
             continue;
@@ -1089,17 +1168,25 @@ static void udpLog(void *ctx, const char *message) {
     }
     ipd_reasm_free(reasm);
     ipd_wipe(key, 32);
-    _udpInput = NO; // moves, acknowledgements and NACKs back to TCP
-    _udpHostKnown = NO;
     pthread_mutex_lock(&_upLock);
-    _udpFd = -1;
-    ipd_wipe(_upKey, 32);
+    if (_udpFd == fd) { // not yet replaced by the next run
+        _udpInput = NO; // moves, acknowledgements and NACKs back to TCP
+        _udpHostKnown = NO;
+        _udpFd = -1;
+        ipd_wipe(_upKey, 32);
+    }
     pthread_mutex_unlock(&_upLock);
     close(fd);
-    dispatch_semaphore_signal(_udpDone);
+    dispatch_semaphore_signal(run->done);
 }
 
 - (void)handleConfig:(const uint8_t *)p length:(size_t)n {
+    pthread_mutex_lock(&_decodeLock);
+    [self decodeConfig:p length:n];
+    pthread_mutex_unlock(&_decodeLock);
+}
+
+- (void)decodeConfig:(const uint8_t *)p length:(size_t)n {
     if (n < 6) return;
     size_t spsLen = rd16(p + 4);
     if (n < 6 + spsLen + 2) return;
@@ -1117,7 +1204,14 @@ static void udpLog(void *ctx, const char *message) {
     NSLog(@"ipd: video %ux%u", rd16(p), rd16(p + 2));
 }
 
+// Called by the TCP reader and the UDP thread (one hands over to the other): one frame at a time.
 - (void)handleFrame:(const uint8_t *)p length:(size_t)n {
+    pthread_mutex_lock(&_decodeLock);
+    [self decodeFrame:p length:n];
+    pthread_mutex_unlock(&_decodeLock);
+}
+
+- (void)decodeFrame:(const uint8_t *)p length:(size_t)n {
     if (n < 5) return;
     uint32_t frameId = rd32(p);
     uint8_t flags = p[4];
