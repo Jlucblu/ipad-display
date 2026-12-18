@@ -3,14 +3,14 @@
 #import "IPDTouchMouse.h"
 #import "IPDHostPicker.h"
 #import "IPDKeyboard.h"
+#import "IPDKeys.h"
+#import "IPDSecure.h"
 #import "IPDIcons.h"
 #import "IPDSleepTimer.h"
 
 static NSString *const kStatsHiddenKey = @"statsHidden";
 static NSString *const kLowLatencyKey = @"lowLatency";
 static NSString *const kSleepMinutesKey = @"sleepMinutes"; // the disconnect timer, 0 = off
-#import "IPDSecure.h"
-
 static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the last Wi-Fi computer
 
 @interface IPDVideoView : UIView
@@ -158,9 +158,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
 // user: the last computer may then knock by itself if the automatic return did not bring it back.
 - (void)updateAdvert {
     if (!_advert) return;
-    uint8_t sk[32], pk[32];
-    [IPDSecure.shared copySecretKey:sk publicKey:pk];
-    ipd_wipe(sk, 32);
+    uint8_t pk[32];
+    [IPDSecure.shared copyPublicKey:pk];
     NSMutableString *myId = [NSMutableString string];
     for (int i = 0; i < 8; i++) [myId appendFormat:@"%02x", pk[i]];
     NSMutableDictionary *t = [NSMutableDictionary dictionaryWithObject:[myId dataUsingEncoding:NSUTF8StringEncoding] forKey:@"id"];
@@ -417,9 +416,8 @@ static const NSTimeInterval kBackgroundGrace = 30;
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    CGSize b = self.view.bounds.size, p = _picker.bounds.size;
+    CGSize b = self.view.bounds.size;
     _picker.center = CGPointMake(b.width / 2, b.height / 2);
-    (void)p;
     [_stats sizeToFit];
     _stats.frame = CGRectMake(6, 4, _stats.frame.size.width, _stats.frame.size.height);
     [_corner sizeToFit];
@@ -429,7 +427,6 @@ static const NSTimeInterval kBackgroundGrace = 30;
 // Like the Mac trackpad: swipe left/right switches desktops and full-screen apps, up opens Mission
 // Control, down shows the current app's windows (the standard Ctrl+arrow shortcuts).
 - (void)threeFingerSwipe:(int)dx dy:(int)dy {
-    enum { HID_RIGHT = 0x4F, HID_LEFT = 0x50, HID_DOWN = 0x51, HID_UP = 0x52, MOD_CTRL = 1 };
     uint16_t key = dx < 0 ? HID_RIGHT : dx > 0 ? HID_LEFT : dy < 0 ? HID_UP : HID_DOWN;
     [_client sendKey:key modifiers:MOD_CTRL];
 }

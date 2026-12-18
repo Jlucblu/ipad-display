@@ -33,7 +33,7 @@
 "Off" = "Выкл.";
 "%d h" = "%d ч";
 "%d min" = "%d мин";
-"After %@ the iPad asks whether to go on; with no answer in 60 s it disconnects and may lock." = "Через %@ iPad спросит, продолжать ли; без ответа за 60 с эфир отключится и iPad сможет заблокироваться.";
+"After %@ the iPad asks whether to go on; with no answer in %d s it disconnects and may lock." = "Через %@ iPad спросит, продолжать ли; без ответа за %d с эфир отключится и iPad сможет заблокироваться.";
 "Disconnect timer off." = "Таймер отключения выключен.";
 "The broadcast will be disconnected in %d s." = "Эфир будет разъединён через %d с.";
 "Continue" = "Продолжить";

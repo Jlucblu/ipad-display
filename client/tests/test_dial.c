@@ -67,11 +67,21 @@ static void a_closed_port_fails_at_once(void) {
 static void a_silent_address_gives_up_after_the_timeout(void) {
     int err = 0;
     double t0 = now();
-    int fd = ipd_dial("192.0.2.1", 47801, 300, &err); // TEST-NET-1: nothing answers
+    const int timeout_ms = 300;
+    int fd = ipd_dial("192.0.2.1", 47801, timeout_ms, &err); // TEST-NET-1: nothing answers
     double took = now() - t0;
     CHECK(fd < 0, "fd %d", fd);
-    CHECK(took < 1.0, "took %.2f s, the timeout is 0.3 s", took);
     CHECK(err != 0, "an error is reported");
+    if (fd >= 0 || !err) return;
+    if (err != ETIMEDOUT) {
+        printf("a_silent_address_gives_up_after_the_timeout skipped: no route (%s)\n", strerror(err));
+        return;
+    }
+    double timeout = timeout_ms / 1000.0;
+    if (took < 0.8 * timeout || took > timeout + 0.7) {
+        CHECK(0, "took %.2f s, timeout %.2f s", took, timeout);
+        return;
+    }
     printf("ok    a_silent_address_gives_up_after_the_timeout (%.2f s, %s)\n", took, strerror(err));
 }
 

@@ -105,6 +105,10 @@ static NSString *hexString(const uint8_t *b, size_t n) {
 
 - (void)copySecretKey:(uint8_t[32])sk publicKey:(uint8_t[32])pk {
     memcpy(sk, _sk, 32);
+    [self copyPublicKey:pk];
+}
+
+- (void)copyPublicKey:(uint8_t[32])pk {
     memcpy(pk, _pk, 32);
 }
 

@@ -612,9 +612,8 @@ static BOOL isLoopbackPeer(int fd) {
 
     if (usb) {
         // introduce ourselves and learn which computer this is
-        uint8_t ssk[32], spk[32];
-        [IPDSecure.shared copySecretKey:ssk publicKey:spk];
-        ipd_wipe(ssk, 32);
+        uint8_t spk[32];
+        [IPDSecure.shared copyPublicKey:spk];
         NSMutableData *me = [NSMutableData dataWithBytes:spk length:32];
         [me appendData:self.deviceNameData];
         uint8_t type = 0;

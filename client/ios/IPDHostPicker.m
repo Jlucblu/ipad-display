@@ -141,7 +141,7 @@ static NSString *sleepLabel(int minutes) {
 - (void)sleepTapped {
     self.sleepMinutes = ipd_sleep_next_choice(self.sleepMinutes);
     self.message = self.sleepMinutes
-        ? [NSString stringWithFormat:NSLocalizedString(@"After %@ the iPad asks whether to go on; with no answer in 60 s it disconnects and may lock.", nil), sleepLabel(self.sleepMinutes)]
+        ? [NSString stringWithFormat:NSLocalizedString(@"After %@ the iPad asks whether to go on; with no answer in %d s it disconnects and may lock.", nil), sleepLabel(self.sleepMinutes), IPD_SLEEP_WARN_S]
         : NSLocalizedString(@"Disconnect timer off.", nil);
     if (self.onSleepTimer) self.onSleepTimer(self.sleepMinutes);
 }

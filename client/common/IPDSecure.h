@@ -30,6 +30,7 @@ size_t ipd_seal_datagram(const uint8_t key[32], uint64_t seq, const uint8_t *bod
 // This device's long-term key and the computers it trusts.
 @interface IPDSecure : NSObject
 + (instancetype)shared;
+- (void)copyPublicKey:(uint8_t[32])pk;
 - (void)copySecretKey:(uint8_t[32])sk publicKey:(uint8_t[32])pk;
 - (NSString *)trustedNameForKey:(const uint8_t[32])pk;
 - (void)trustKey:(const uint8_t[32])pk name:(NSString *)name;
