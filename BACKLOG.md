@@ -2,6 +2,16 @@
 
 ## Done
 
+### 2026-12-18
+- **UDP: a gap that shows late still gets its NACKs** (to check on the device). First session with the
+  parity / whole-frame NACK (03:17–04:20, 63 min, 3.75 Mbit/s on average): 13 lost frames (morning: 153 in
+  76 min at 2 Mbit/s), p95 latency 20 ms (45), p99 40 ms (156). Of the 13, 10 had no datagram arrive and
+  7 were given up with no NACK at all: the 150 ms wait counted from the last frame shown, and when the
+  radio held datagrams back and they came in a bunch the gap showed only ~130 ms in. The wait now counts
+  from when the gap showed, for gaps of up to 8 frames; a longer one (a blackout) is given up as before,
+  a recovery frame being quicker there (simulated blackouts: picture back 52 ms after the radio, as before).
+  Test f5 in client/tests.
+
 ### 2026-12-17
 - **UDP: no frame lost to a single lost datagram** (to check on the device). The XOR parity (one per 10
   chunks, since the start of UDP media) skipped groups of one chunk — on a still screen (0.5–1 Mbit/s,

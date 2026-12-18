@@ -9,6 +9,9 @@ static const double kNackAfter = 0.020;   // ask for missing chunks after this l
 static const double kNackEvery = 0.040;
 static const double kGiveUpAfter = 0.150; // then drop the frame and wait for a keyframe
 static const int kNacks = 3;
+// a gap of at most this many frames that showed late (datagrams held back by the radio) is waited for
+// from when it showed; a longer one is a blackout
+static const uint32_t kShortGapFrames = 8;
 // A keyframe is tens of times larger, so it is the frame a Wi-Fi blackout hits most often, and losing
 // it starts the wait over: it gets more time and more NACKs (within 32 slots at 60 fps).
 static const double kKeyGiveUpAfter = 0.400;
@@ -50,6 +53,8 @@ struct IPDReasm {
     bool videoSinceRequest;
     bool haveNewest;
     uint32_t newest; // the newest frame a datagram arrived of
+    bool gapShown;   // a datagram of a frame after the one due next has arrived since it became due…
+    double gapSince; // …first at this time: the wait for the frame due counts from here
     Whole whole[IPD_UDP_SLOTS];
 };
 
@@ -226,6 +231,7 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
         r->next = best->frameId + 1;
         r->haveNext = true;
         r->nextSince = t;
+        r->gapShown = false;
         r->lastDelivered = t;
         r->videoSeen = 0;
         slotFree(best);
@@ -256,6 +262,8 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
         }
     }
 
+    if (newer && !r->gapShown) { r->gapShown = true; r->gapSince = t; }
+
     // frames no datagram of arrived, though a newer one did: ask for each whole (the host sends all its chunks)
     if (r->haveNext && !r->waitKey && r->haveNewest) {
         for (uint32_t id = r->next; (int32_t)(id - r->newest) < 0 && id - r->next < IPD_UDP_SLOTS; id++) {
@@ -276,7 +284,12 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
         Slot *s = &slots[r->next % IPD_UDP_SLOTS];
         bool have = s->used && s->frameId == r->next;
         double patience = have && restartPoint(s->flags) ? kKeyGiveUpAfter : kGiveUpAfter;
-        if (t - r->nextSince > patience) {
+        // from the later of: the frame before it shown, the gap first seen (datagrams the radio held back
+        // come in a bunch; the missing frame still gets its NACKs)
+        // — unless many frames are missing: after a blackout a recovery frame is quicker than repairs
+        bool shortGap = r->haveNewest && r->newest - r->next <= kShortGapFrames;
+        double since = shortGap && r->gapSince > r->nextSince ? r->gapSince : r->nextSince;
+        if (t - since > patience) {
             char what[64];
             const Whole *w = &r->whole[r->next % IPD_UDP_SLOTS];
             if (have) snprintf(what, sizeof what, "%u of %u chunks, %d NACKs", s->have, s->count, s->nacks);
@@ -285,6 +298,7 @@ void ipd_reasm_tick(IPDReasm *r, double t) {
             if (have) slotFree(s);
             r->next++;
             r->nextSince = t;
+            r->gapShown = false;
             r->waitKey = true;
             dropUndecodable(r);
             if (r->sink.lost) r->sink.lost(r->sink.ctx);

@@ -914,6 +914,50 @@ static void f4_lost_frame_says_what_was_missing(void) {
     freeClient(c); freeClient(d);
 }
 
+// F5: the radio held the datagrams back and they came in a bunch, 200 ms after the last frame shown: the
+// missing frame is noticed only now, and still gets its NACKs (the wait counts from when the gap showed,
+// not from the last frame shown). Seen 2026-12-18: 7 of 13 lost frames were given up with no NACK.
+static void f5_gap_noticed_late_still_gets_nacks(void) {
+    Client *c = newClient(100);
+    double t = sendFrame(c, 1, true, K_LEN, 100, dropNone, NULL);
+    noteSent(c, 2, false, P_LEN);                       // all lost
+    double late = t + 0.200;
+    t = sendFrame(c, 3, false, P_LEN, late, dropNone, NULL);
+    tickTo(c, late + 0.030);
+    CHECK(c->nacks >= 1 && c->nackFrame[0] == 2 && c->nackCount[0] == 0, "nacks %d", c->nacks);
+    CHECK(c->lost == 0, "given up at once (lost %d)", c->lost);
+    int all[] = {0, 1, 2, 3, 4, -1};
+    resend(c, 2, false, P_LEN, all, late + 0.035);
+    tickTo(c, late + 0.040);
+    CHECK(c->delivered == 3 && c->lost == 0 && c->corrupt == 0, "delivered %d lost %d", c->delivered, c->lost);
+
+    // the same with part of the frame in the bunch
+    Client *d = newClient(100);
+    t = sendFrame(d, 1, true, K_LEN, 100, dropNone, NULL);
+    late = t + 0.200;
+    int drop[] = {1, 2, -1};
+    t = sendFrame(d, 2, false, P_LEN, late, dropChunks, drop);
+    t = sendFrame(d, 3, false, P_LEN, t, dropNone, NULL);
+    tickTo(d, late + 0.030);
+    CHECK(d->nacks >= 1 && d->nackFrame[0] == 2 && d->nackCount[0] == 2, "nacks %d", d->nacks);
+    CHECK(d->lost == 0, "given up at once (lost %d)", d->lost);
+    resend(d, 2, false, P_LEN, drop, late + 0.035);
+    tickTo(d, late + 0.040);
+    CHECK(d->delivered == 3 && d->lost == 0, "delivered %d lost %d", d->delivered, d->lost);
+
+    // and when nothing comes, it is still given up 150 ms after the gap showed
+    Client *e = newClient(100);
+    t = sendFrame(e, 1, true, K_LEN, 100, dropNone, NULL);
+    noteSent(e, 2, false, P_LEN);
+    late = t + 0.200;
+    sendFrame(e, 3, false, P_LEN, late, dropNone, NULL);
+    tickTo(e, late + 0.140);
+    CHECK(e->lost == 0, "given up before 150 ms");
+    tickTo(e, late + 0.180);
+    CHECK(e->lost == 1, "not given up (lost %d)", e->lost);
+    freeClient(c); freeClient(d); freeClient(e);
+}
+
 // S3: a still screen (frames of one or two chunks) with 5% of datagrams lost at random: nothing is lost
 // for good.
 static void s3_still_screen_random_loss(void) {
@@ -980,6 +1024,7 @@ static const Test tests[] = {
     {"f3_whole_frame_nack_limits", f3_whole_frame_nack_limits},
     {"f4_lost_frame_says_what_was_missing", f4_lost_frame_says_what_was_missing},
     {"s3_still_screen_random_loss", s3_still_screen_random_loss},
+    {"f5_gap_noticed_late_still_gets_nacks", f5_gap_noticed_late_still_gets_nacks},
 };
 
 int main(int argc, char **argv) {
