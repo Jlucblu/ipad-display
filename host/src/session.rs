@@ -34,7 +34,7 @@ impl std::fmt::Display for Left {
 impl std::error::Error for Left {}
 use anyhow::{bail, Result};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -565,7 +565,7 @@ pub fn run(
 
     // video and audio over UDP once the client asks for it (network sessions only)
     let udp: Mutex<Option<UdpTx>> = Mutex::new(None);
-    let media = Media { udp: &udp, key: udp_key, up_key, peer: peer_addr, input: Mutex::new(InputMerge::default()) };
+    let media = Media { udp: &udp, udp_seq: AtomicU64::new(0), key: udp_key, up_key, peer: peer_addr, input: Mutex::new(InputMerge::default()) };
     let alive = AtomicBool::new(true);
     let left = AtomicBool::new(false);
     let stats = Mutex::new(Stats {
@@ -628,6 +628,8 @@ pub(crate) fn wall_clock() -> String {
 /// What a session needs to move media to UDP.
 struct Media<'a> {
     udp: &'a Mutex<Option<UdpTx>>,
+    /// where a UDP socket the client turned off left the seq: the next one goes on from there (one key)
+    udp_seq: AtomicU64,
     key: Option<[u8; 32]>,
     /// key of the client's datagrams (None on USB)
     up_key: Option<[u8; 32]>,
@@ -645,13 +647,15 @@ fn input_loop(media: &Media, stream: &dyn Stream, stats: &Mutex<Stats>, w: &Mute
     let mut buf = [0u8; 2048];
     let mut cmds = Vec::new();
     while alive.load(Ordering::SeqCst) {
-        let current = media.udp.lock().unwrap().as_ref().map(|u| u.id);
-        if sock.as_ref().map(|s| s.0) != current {
-            sock = media.udp.lock().unwrap().as_ref().and_then(|u| u.socket().ok().map(|s| (u.id, s)));
-            if let Some((_, s)) = &sock {
-                let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
+        {
+            let udp = media.udp.lock().unwrap();
+            if sock.as_ref().map(|s| s.0) != udp.as_ref().map(|u| u.id) {
+                sock = udp.as_ref().and_then(|u| u.socket().ok().map(|s| (u.id, s)));
+                if let Some((_, s)) = &sock {
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(100)));
+                }
+                confirmed = false;
             }
-            confirmed = false;
         }
         let Some((_, s)) = &sock else {
             std::thread::sleep(Duration::from_millis(100));
@@ -736,7 +740,10 @@ fn nack(media: &Media, p: &[u8]) -> std::io::Result<()> {
     }
     let frame = u32::from_be_bytes([p[0], p[1], p[2], p[3]]);
     let n = u16::from_be_bytes([p[4], p[5]]) as usize;
-    let idx: Vec<u16> = p[6..].chunks_exact(2).take(n).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    let Some(list) = p.get(6..6 + 2 * n) else {
+        return Ok(()); // cut short: an empty list would ask for the whole frame
+    };
+    let idx: Vec<u16> = list.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
     if let Some(u) = media.udp.lock().unwrap().as_mut() {
         u.resend(frame, &idx)?;
     }
@@ -799,7 +806,7 @@ fn writer_loop(
     audio_seen: &mut u64,
 ) -> Result<()> {
     let mut config: Option<(Vec<u8>, Vec<u8>)> = None; // latest SPS/PPS, prefixed to keyframes over UDP
-    let mut udp_sock: Option<std::net::UdpSocket> = None; // paced sending happens outside the lock
+    let mut udp_sock: Option<(u64, std::net::UdpSocket)> = None; // paced sending happens outside the lock
     let mut frame_id: u32 = 0;
     let mut waiting_key = true;
     let mut next_report = now_us() + 1_000_000;
@@ -956,8 +963,8 @@ fn writer_loop(
                     match u.as_mut() {
                         Some(u) => {
                             let cfg = if keyframe { config.as_ref().map(|(s, p)| (s.as_slice(), p.as_slice())) } else { None };
-                            if udp_sock.is_none() {
-                                udp_sock = u.socket().ok();
+                            if udp_sock.as_ref().map(|s| s.0) != Some(u.id) {
+                                udp_sock = u.socket().ok().map(|s| (u.id, s)); // the client set up UDP anew
                             }
                             Some(u.prepare_frame(frame_id, keyframe, recovery, cfg, &data))
                         }
@@ -967,7 +974,7 @@ fn writer_loop(
                         }
                     }
                 };
-                match (prepared, udp_sock.as_ref()) {
+                match (prepared, udp_sock.as_ref().map(|s| &s.1)) {
                     // pace at ~4× the current target (at least 40 Mbit/s): fast enough not to add much delay
                     (Some(dgs), Some(sock)) => udp::send_paced(sock, &dgs, (rate.cur * 4).max(40_000))?,
                     _ => send(w, h2c::FRAME, &[&frame_id.to_be_bytes(), &[keyframe as u8 | (recovery as u8) << 2], &data])?,
@@ -1071,7 +1078,9 @@ fn reader_loop(
                 let port = u16::from_be_bytes([p[0], p[1]]);
                 if let (Some(key), Some(mut addr)) = (media.key, media.peer) {
                     addr.set_port(port);
-                    match UdpTx::new(addr, key) {
+                    // only this thread sets up UDP: the seq read here is still the last one when it is replaced
+                    let first_seq = media.udp.lock().unwrap().as_ref().map_or(media.udp_seq.load(Ordering::SeqCst), |u| u.next_seq());
+                    match UdpTx::new(addr, key, first_seq) {
                         Ok(mut u) => {
                             // tell the client over TCP (it starts its "is UDP getting through?" clock
                             // only now) and send a first datagram right away
@@ -1086,7 +1095,8 @@ fn reader_loop(
                 }
             }
             c2h::UDP_OFF => {
-                if media.udp.lock().unwrap().take().is_some() {
+                if let Some(u) = media.udp.lock().unwrap().take() {
+                    media.udp_seq.store(u.next_seq(), Ordering::SeqCst);
                     stream.request_keyframe();
                     eprintln!("no UDP reached the client: media back over TCP");
                 }
