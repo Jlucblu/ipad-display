@@ -2,6 +2,7 @@
 #import "IPDAudioPlayer.h"
 #import "IPDSecure.h"
 #import "IPDReassembly.h"
+#import "IPDBytes.h"
 #import "IPDInput.h"
 #import "IPDAudioDecode.h"
 #import "IPDDial.h"
@@ -46,10 +47,12 @@ static BOOL writeFully(int fd, const void *buf, size_t n) {
     }
     return YES;
 }
-static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
-static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
-static void wr16(uint8_t *p, uint16_t v) { p[0] = v >> 8; p[1] = v & 0xff; }
-static void wr32(uint8_t *p, uint32_t v) { p[0] = v >> 24; p[1] = (v >> 16) & 0xff; p[2] = (v >> 8) & 0xff; p[3] = v & 0xff; }
+
+static uint16_t socketPort(const struct sockaddr_storage *addr) {
+    if (addr->ss_family == AF_INET) return ntohs(((const struct sockaddr_in *)addr)->sin_port);
+    if (addr->ss_family == AF_INET6) return ntohs(((const struct sockaddr_in6 *)addr)->sin6_port);
+    return 0;
+}
 
 @interface IPDClient ()
 - (void)send:(uint8_t)type payload:(const uint8_t *)p length:(size_t)n;
@@ -209,12 +212,7 @@ static BOOL writeSessionMsg(int fd, IPDCipher *tx, BOOL secure, uint8_t type, co
     [self log:line];
 }
 
-- (void)log:(NSString *)line {
-    NSLog(@"ipd: %@", line);
-    if (self.connected) {
-        [self sendLogLine:line];
-        return;
-    }
+- (void)appendPending:(NSString *)line {
     static NSDateFormatter *fmt;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ fmt = [NSDateFormatter new]; fmt.dateFormat = @"HH:mm:ss"; });
@@ -225,18 +223,20 @@ static BOOL writeSessionMsg(int fd, IPDCipher *tx, BOOL secure, uint8_t type, co
     }
 }
 
+- (void)log:(NSString *)line {
+    NSLog(@"ipd: %@", line);
+    if (self.connected) {
+        [self sendLogLine:line];
+        return;
+    }
+    [self appendPending:line];
+}
+
 // Kept for the next session even while one runs: the line about a session's end would otherwise go
 // out over the connection that just died.
 - (void)logLater:(NSString *)line {
     NSLog(@"ipd: %@", line);
-    static NSDateFormatter *fmt;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ fmt = [NSDateFormatter new]; fmt.dateFormat = @"HH:mm:ss"; });
-    @synchronized (self) {
-        if (!_pendingLog) _pendingLog = [NSMutableArray array];
-        [_pendingLog addObject:[NSString stringWithFormat:@"[%@] %@", [fmt stringFromDate:[NSDate date]], line]];
-        if (_pendingLog.count > 40) [_pendingLog removeObjectAtIndex:0];
-    }
+    [self appendPending:line];
 }
 
 - (void)sendLogLine:(NSString *)line {
@@ -393,13 +393,11 @@ static uint32_t clientMs(void) { return (uint32_t)(uint64_t)(nowSec() * 1000.0);
     pthread_mutex_unlock(&_lock);
     if (!known) return;
     char ip[INET6_ADDRSTRLEN] = "";
-    uint16_t port = 0;
+    uint16_t port = socketPort(&peer);
     if (peer.ss_family == AF_INET6) {
         inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&peer)->sin6_addr, ip, sizeof ip);
-        port = ntohs(((struct sockaddr_in6 *)&peer)->sin6_port);
     } else {
         inet_ntop(AF_INET, &((struct sockaddr_in *)&peer)->sin_addr, ip, sizeof ip);
-        port = ntohs(((struct sockaddr_in *)&peer)->sin_port);
     }
     [self log:[NSString stringWithFormat:@"restarting the session (low latency %@)", _lowLatency ? @"on" : @"off"]];
     [self connectToHost:@(ip) port:port byUser:YES]; // takes the session over from the running one
@@ -527,7 +525,7 @@ static void tuneSocket(int fd) {
         tuneSocket(fd);
         struct sockaddr_storage me;
         socklen_t ml = sizeof me;
-        uint16_t lport = getsockname(fd, (struct sockaddr *)&me, &ml) == 0 ? ntohs(((struct sockaddr_in *)&me)->sin_port) : 0;
+        uint16_t lport = getsockname(fd, (struct sockaddr *)&me, &ml) == 0 ? socketPort(&me) : 0;
         [self logLater:[NSString stringWithFormat:@"dialed %@:%u from port %u (%@)", host, port, lport, byUser ? @"picked" : @"automatic"]];
         [self handleConnection:fd outgoing:YES byUser:byUser];
     }];
@@ -872,8 +870,8 @@ static BOOL isLoopbackPeer(int fd) {
 // The session loop: video, audio and control until the connection ends (HELLO is already out).
 - (void)serve:(int)fd {
     pthread_mutex_lock(&_keyLock);
-    _keyWait.waiting = YES;
-    _keyWait.needKeyframe = YES; // a new decoder: no references yet
+    _keyWait.waiting = true;
+    _keyWait.needKeyframe = true; // a new decoder: no references yet
     pthread_mutex_unlock(&_keyLock);
     _firstShown = NO;
     pthread_mutex_lock(&_decodeLock);
@@ -1012,7 +1010,7 @@ static void udpLog(void *ctx, const char *message) {
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     sl = sizeof local;
     getsockname(fd, (struct sockaddr *)&local, &sl);
-    uint16_t port = ntohs(local.ss_family == AF_INET6 ? ((struct sockaddr_in6 *)&local)->sin6_port : ((struct sockaddr_in *)&local)->sin_port);
+    uint16_t port = socketPort(&local);
 
     ipd_udp_key(_udpKey, _rx.key);
     pthread_mutex_lock(&_lock);
@@ -1081,12 +1079,12 @@ static void udpLog(void *ctx, const char *message) {
 
 - (void)streamLost {
     pthread_mutex_lock(&_keyLock);
-    _keyWait.waiting = YES;
+    _keyWait.waiting = true;
     pthread_mutex_unlock(&_keyLock);
 }
 
 - (void)deliverFrame:(uint32_t)frameId flags:(uint8_t)flags data:(const uint8_t *)d length:(size_t)len {
-    if (flags & 2) { // keyframe with SPS/PPS in front
+    if (flags & IPD_FLAG_CONFIG) { // keyframe with SPS/PPS in front
         const uint8_t *sps, *pps;
         size_t spsLen, ppsLen, cfgLen;
         if (!ipd_split_config(d, len, &sps, &spsLen, &pps, &ppsLen, &cfgLen)) return;
@@ -1131,7 +1129,7 @@ static void udpLog(void *ctx, const char *message) {
                 pthread_mutex_unlock(&_upLock);
                 _udpMedia = YES; // from now on the TCP reader ignores video
             }
-            if (bl > 5 && b[0] == 3) { // audio: play in order, skip duplicates and late ones
+            if (bl > 5 && b[0] == IPD_UDP_AUDIO) { // audio: play in order, skip duplicates and late ones
                 uint32_t seq = rd32(b + 1);
                 if (haveAudio && (int32_t)(seq - lastAudio) <= 0) audioLate++; // overtaken or repeated
                 if (!haveAudio || (int32_t)(seq - lastAudio) > 0) {
@@ -1223,8 +1221,8 @@ static void udpLog(void *ctx, const char *message) {
     if (_layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
         [self remoteLog:@"display layer failed: %@", _layer.error.localizedDescription];
         [_layer flush];
-        _keyWait.waiting = YES;
-        _keyWait.needKeyframe = YES; // flushed: the references are gone
+        _keyWait.waiting = true;
+        _keyWait.needKeyframe = true; // flushed: the references are gone
     }
     bool request = false;
     bool decode = ipd_keywait_frame(&_keyWait, _fmt != NULL, flags, nowSec(), &request);

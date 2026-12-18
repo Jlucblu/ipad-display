@@ -4,7 +4,7 @@ BUILD   := build
 OPUS    := ../third_party/opus
 CFLAGS  := -fobjc-arc -O2 -g -Wall -Wno-unused-parameter -Icommon -I../third_party/monocypher -I$(OPUS)/include -Werror=unguarded-availability
 MONO    := ../third_party/monocypher
-DEPS    := common/IPDClient.m common/IPDClient.h common/IPDAudioPlayer.m common/IPDAudioPlayer.h \
+DEPS    := common/IPDBytes.h common/IPDClient.m common/IPDClient.h common/IPDAudioPlayer.m common/IPDAudioPlayer.h \
            common/IPDSecure.m common/IPDSecure.h common/IPDReassembly.c common/IPDReassembly.h \
            common/IPDInput.c common/IPDInput.h common/IPDAudioDecode.c common/IPDAudioDecode.h common/IPDJitter.c common/IPDDial.c common/IPDJitter.h ios/IPDSleepTimer.c ios/IPDSleepTimer.h ios/IPDGesture.c ios/IPDGesture.h $(MONO)/monocypher.c
 APP     := $(BUILD)/ios/Payload/IPadDisplay.app

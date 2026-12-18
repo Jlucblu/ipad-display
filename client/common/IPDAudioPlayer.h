@@ -1,4 +1,4 @@
-// Plays streamed PCM (signed 16-bit little-endian, interleaved) with a small jitter buffer.
+// Plays streamed Opus or PCM (signed 16-bit little-endian, interleaved) with a small jitter buffer.
 #import <Foundation/Foundation.h>
 
 @interface IPDAudioPlayer : NSObject

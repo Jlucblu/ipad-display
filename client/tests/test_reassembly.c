@@ -2,6 +2,7 @@
 // Each test runs in its own process under AddressSanitizer + UBSan, so a crash fails one test only.
 #include "IPDReassembly.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -274,6 +275,30 @@ static void c4_parity_repairs_one_loss_per_group(void) {
     CHECK(c->corrupt == 0, "corrupt %d", c->corrupt);
     CHECK(c->nacks == 0, "nacks %d", c->nacks);
     freeClient(c);
+}
+
+static void c4_invalid_parity(void) {
+    for (int shortXor = 0; shortXor <= 1; shortXor++) {
+        Client *c = newClient(100);
+        size_t len = IPD_UDP_CHUNK + 100;
+        noteSent(c, 1, true, len);
+        Bodies bs = packetize(1, true, len);
+        Body *parity = &bs.v[2];
+        feed(c, &bs.v[1], 100); // missing the full first chunk
+        if (shortXor) parity->n--;
+        else put16(parity->b + 14, 1);
+        feed(c, parity, 100.001);
+        tickTo(c, 100.030);
+        CHECK(c->delivered == 0, "invalid parity delivered frame (short XOR %d)", shortXor);
+        CHECK(c->nacks == 1 && c->nackFrame[0] == 1 && c->nackCount[0] == 1 && c->nackFirst[0] == 0,
+              "missing NACK for chunk 0 (short XOR %d)", shortXor);
+        if (shortXor) parity->n++;
+        else put16(parity->b + 14, 2);
+        feed(c, parity, 100.031);
+        CHECK(c->delivered == 1 && !c->corrupt, "valid parity failed (short XOR %d)", shortXor);
+        freeBodies(&bs);
+        freeClient(c);
+    }
 }
 
 static void c5_nack_and_resend(void) {
@@ -993,6 +1018,7 @@ static const Test tests[] = {
     {"c2_reordered_chunks_and_frames", c2_reordered_chunks_and_frames},
     {"c3_duplicates", c3_duplicates},
     {"c4_parity_repairs_one_loss_per_group", c4_parity_repairs_one_loss_per_group},
+    {"c4_invalid_parity", c4_invalid_parity},
     {"c5_nack_and_resend", c5_nack_and_resend},
     {"c6_nack_lists_at_most_48", c6_nack_lists_at_most_48},
     {"c7_frame_id_wraps", c7_frame_id_wraps},
@@ -1034,9 +1060,13 @@ int main(int argc, char **argv) {
         run++;
         fflush(stdout); fflush(stderr);
         pid_t pid = fork();
+        if (pid < 0) { perror("fork"); return 1; }
         if (pid == 0) { tests[i].fn(); fflush(stderr); _exit(g_fail ? 1 : 0); }
-        int st = 0;
-        waitpid(pid, &st, 0);
+        int st;
+        pid_t waited;
+        do { waited = waitpid(pid, &st, 0); } while (waited < 0 && errno == EINTR);
+        if (waited < 0) { perror("waitpid"); return 1; }
+        if (waited != pid) { fprintf(stderr, "waitpid returned unexpected PID\n"); return 1; }
         const char *verdict = WIFEXITED(st) && WEXITSTATUS(st) == 0 ? "ok" : WIFEXITED(st) && WEXITSTATUS(st) == 1 ? "FAIL" : "CRASH";
         if (strcmp(verdict, "ok")) failed++;
         printf("%-5s %s\n", verdict, tests[i].name);

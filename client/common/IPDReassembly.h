@@ -7,6 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define IPD_UDP_VIDEO 1
+#define IPD_UDP_PARITY 2
+#define IPD_UDP_AUDIO 3
+
 #define IPD_UDP_CHUNK 1200
 #define IPD_UDP_GROUP 10
 #define IPD_UDP_SLOTS 32

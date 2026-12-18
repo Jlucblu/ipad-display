@@ -1,4 +1,5 @@
 #include "IPDReassembly.h"
+#include "IPDBytes.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -35,7 +36,6 @@ typedef struct {
     uint8_t flags;
     uint32_t length;
     uint8_t *got, *data, *parity, *parityGot;
-    uint16_t *parityLen;
     double firstAt, nackAt;
     int nacks;
 } Slot;
@@ -58,9 +58,6 @@ struct IPDReasm {
     Whole whole[IPD_UDP_SLOTS];
 };
 
-static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
-static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
-
 static void say(IPDReasm *r, const char *fmt, ...) {
     if (!r->sink.log) return;
     char b[256];
@@ -72,7 +69,7 @@ static void say(IPDReasm *r, const char *fmt, ...) {
 }
 
 static void slotFree(Slot *s) {
-    free(s->got); free(s->data); free(s->parity); free(s->parityGot); free(s->parityLen);
+    free(s->got); free(s->data); free(s->parity); free(s->parityGot);
     memset(s, 0, sizeof *s);
 }
 
@@ -84,27 +81,30 @@ static void slotReset(Slot *s, uint32_t id, uint16_t count, uint8_t flags, uint3
     s->data = calloc(count, IPD_UDP_CHUNK);
     s->parity = calloc(groups, IPD_UDP_CHUNK);
     s->parityGot = calloc(groups, 1);
-    s->parityLen = calloc(groups, sizeof(uint16_t));
 }
 
 static size_t chunkLen(const Slot *s, uint16_t i) {
     return i + 1 < s->count ? IPD_UDP_CHUNK : s->length - (size_t)(s->count - 1) * IPD_UDP_CHUNK;
 }
 
+static uint16_t groupSize(const Slot *s, uint16_t first) {
+    return s->count - first < IPD_UDP_GROUP ? s->count - first : IPD_UDP_GROUP;
+}
+
 // One missing chunk in a group plus its parity: rebuild it by XOR.
 static void slotRepair(Slot *s, uint16_t group) {
     uint16_t first = (uint16_t)(group * IPD_UDP_GROUP), missing = UINT16_MAX, lost = 0;
-    uint16_t n = (uint16_t)(s->count - first < IPD_UDP_GROUP ? s->count - first : IPD_UDP_GROUP);
+    uint16_t n = groupSize(s, first);
     if (!s->parityGot[group]) return;
     for (uint16_t i = first; i < first + n; i++) if (!s->got[i]) { missing = i; lost++; }
     if (lost != 1) return;
     uint8_t *dst = s->data + (size_t)missing * IPD_UDP_CHUNK;
-    size_t plen = s->parityLen[group];
+    size_t plen = chunkLen(s, first);
     memcpy(dst, s->parity + (size_t)group * IPD_UDP_CHUNK, plen);
     for (uint16_t i = first; i < first + n; i++) {
         if (i == missing) continue;
         const uint8_t *src = s->data + (size_t)i * IPD_UDP_CHUNK;
-        size_t len = chunkLen(s, i) < plen ? chunkLen(s, i) : plen;
+        size_t len = chunkLen(s, i);
         for (size_t k = 0; k < len; k++) dst[k] ^= src[k];
     }
     s->got[missing] = 1;
@@ -142,7 +142,7 @@ static bool keyPendingBefore(const IPDReasm *r, uint32_t id) {
 
 void ipd_reasm_datagram(IPDReasm *r, const uint8_t *b, size_t bl, double t) {
     if (!b || bl == 0) return;
-    if (!((b[0] == 1 && bl > 14) || (b[0] == 2 && bl > 16))) return;
+    if (!((b[0] == IPD_UDP_VIDEO && bl > 14) || (b[0] == IPD_UDP_PARITY && bl > 16))) return;
     r->videoSinceRequest = true;
     uint32_t id = rd32(b + 1), length = rd32(b + 10);
     uint16_t idx = rd16(b + 5), count = rd16(b + 7);
@@ -162,7 +162,7 @@ void ipd_reasm_datagram(IPDReasm *r, const uint8_t *b, size_t bl, double t) {
     }
     if (!s->used) slotReset(s, id, count, flags, length, t);
     else if (s->count != count || s->length != length || s->flags != flags) return; // contradicts the frame
-    if (b[0] == 1) {
+    if (b[0] == IPD_UDP_VIDEO) {
         size_t n = bl - 14;
         if (n != chunkLen(s, idx)) return;
         if (!s->got[idx]) {
@@ -173,11 +173,12 @@ void ipd_reasm_datagram(IPDReasm *r, const uint8_t *b, size_t bl, double t) {
         slotRepair(s, (uint16_t)(idx / IPD_UDP_GROUP));
     } else {
         if (idx % IPD_UDP_GROUP) return; // a parity names the first chunk of its group
+        // The first chunk is always a longest chunk in the group.
+        size_t plen = chunkLen(s, idx);
+        if (rd16(b + 14) != groupSize(s, idx) || bl - 16 != plen) return;
         uint16_t g = (uint16_t)(idx / IPD_UDP_GROUP);
         if (!s->parityGot[g]) {
-            size_t plen = bl - 16 < IPD_UDP_CHUNK ? bl - 16 : IPD_UDP_CHUNK;
             memcpy(s->parity + (size_t)g * IPD_UDP_CHUNK, b + 16, plen);
-            s->parityLen[g] = (uint16_t)plen;
             s->parityGot[g] = 1;
         }
         slotRepair(s, g);

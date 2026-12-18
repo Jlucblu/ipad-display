@@ -79,7 +79,8 @@ typedef NS_ENUM(uint8_t, IPDMouseButton) { IPDMouseLeft = 0, IPDMouseRight = 1, 
 - (void)sendScrollX:(float)dx y:(float)dy;
 // Text typed on the iPad (inserted as characters on the computer).
 - (void)sendKeyText:(NSString *)text;
-// A key press: USB HID usage (page 7) and modifiers (bit 0 Ctrl, 1 Shift, 2 Alt, 3 Cmd).
+// A key press: USB HID usage (page 7) and modifiers (bit 0 Ctrl, 1 Shift, 2 Alt/Option, 3 Cmd/Win).
+// By position: bit 4 next to Ctrl (Win/Super or Option), bit 5 the next key (Alt or Cmd).
 - (void)sendKey:(uint16_t)hid modifiers:(uint8_t)mods;
 // Wake the computer's sleeping screens (a touch on the dark iPad).
 - (void)sendWake;
