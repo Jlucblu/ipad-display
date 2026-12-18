@@ -6,7 +6,7 @@
 //!   ipd-probe --listen 47800          (then: ipd-host --target tcp:127.0.0.1:47800)
 use anyhow::{bail, Context, Result};
 use clap::Parser;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
@@ -106,15 +106,30 @@ struct Reader {
     rc: Option<Cipher>,
 }
 
-fn read_frame(r: &mut TcpStream) -> Result<Vec<u8>> {
+fn read_frame(r: &mut impl Read, stop: &AtomicBool) -> Result<Vec<u8>> {
+    use std::io::ErrorKind::*;
+    let mut fill = |mut dst: &mut [u8]| -> Result<()> {
+        while !dst.is_empty() {
+            if stop.load(Ordering::SeqCst) {
+                bail!("reader stopped");
+            }
+            match r.read(dst) {
+                Ok(0) => bail!("connection closed during frame"),
+                Ok(n) => dst = &mut dst[n..],
+                Err(e) if matches!(e.kind(), Interrupted | WouldBlock | TimedOut) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    };
     let mut h = [0u8; 4];
-    r.read_exact(&mut h)?;
+    fill(&mut h)?;
     let n = u32::from_be_bytes(h) as usize;
     if n == 0 || n > 64 << 20 {
         bail!("bad length {n}");
     }
     let mut b = vec![0u8; n];
-    r.read_exact(&mut b)?;
+    fill(&mut b)?;
     Ok(b)
 }
 
@@ -149,8 +164,8 @@ impl Link {
 }
 
 impl Reader {
-    fn recv(&mut self) -> Result<(u8, Vec<u8>)> {
-        let mut b = read_frame(&mut self.r)?;
+    fn recv(&mut self, stop: &AtomicBool) -> Result<(u8, Vec<u8>)> {
+        let mut b = read_frame(&mut self.r, stop)?;
         if let Some(c) = &mut self.rc {
             if b.len() < 17 {
                 bail!("short encrypted message");
@@ -202,9 +217,10 @@ fn handshake(mut s: TcpStream, args: &Args) -> Result<(Arc<Link>, Reader, [u8; 3
     hello.extend_from_slice(&c_static);
     hello.extend_from_slice(&c_eph);
     hello.extend_from_slice(args.name.as_bytes());
+    let stop = AtomicBool::new(false);
     let t0 = Instant::now();
     write_plain(&mut s, 0x10, &hello)?;
-    let b = read_frame(&mut s)?;
+    let b = read_frame(&mut s, &stop)?;
     if b[0] == 0x88 {
         bail!("host is busy: {}", String::from_utf8_lossy(&b[1..]));
     }
@@ -217,7 +233,7 @@ fn handshake(mut s: TcpStream, args: &Args) -> Result<(Arc<Link>, Reader, [u8; 3
     let host_name = String::from_utf8_lossy(&b[98..]).into_owned();
     let n_c = random32();
     write_plain(&mut s, 0x11, &n_c)?;
-    let b = read_frame(&mut s)?;
+    let b = read_frame(&mut s, &stop)?;
     if b[0] != 0x91 || b.len() != 33 {
         bail!("expected host SEC_NONCE");
     }
@@ -269,7 +285,7 @@ fn handshake(mut s: TcpStream, args: &Args) -> Result<(Arc<Link>, Reader, [u8; 3
     let link = Arc::new(Link { w: Mutex::new((s.try_clone()?, Some(c2h))) });
     let mut reader = Reader { r: s, rc: Some(h2c) };
     link.send(0x12, &[accept as u8])?;
-    let (ty, p) = reader.recv()?;
+    let (ty, p) = reader.recv(&stop)?;
     if ty != 0x92 {
         bail!("expected SEC_CONFIRM, got {ty:#x}");
     }
@@ -313,34 +329,218 @@ fn annexb(out: &mut Vec<u8>, avcc: &[u8]) {
 }
 
 struct Video {
-    file: Option<std::fs::File>,
-    sps_pps: Vec<u8>,
-    last_shown: u32,
+    file: Option<Mutex<std::fs::File>>,
+    sps_pps: Mutex<Vec<u8>>,
+}
+
+impl Counters {
+    fn record(&mut self, key: bool, len: usize) {
+        self.frames += 1;
+        self.bytes += len as u64;
+        self.keyframes += u64::from(key);
+    }
 }
 
 impl Video {
-    fn frame(&mut self, c: &mut Counters, link: &Link, id: u32, key: bool, avcc: &[u8]) -> Result<()> {
-        c.frames += 1;
-        c.bytes += avcc.len() as u64;
-        if key {
-            c.keyframes += 1;
-        }
-        if let Some(f) = &mut self.file {
-            let mut b = Vec::new();
-            if key {
-                b.extend_from_slice(&self.sps_pps);
+    fn frame(&self, key: bool, avcc: &[u8], prefix: Option<(&[u8], &[u8])>) -> Result<()> {
+        let mut b = Vec::new();
+        if key || prefix.is_some() {
+            let mut config = self.sps_pps.lock().unwrap();
+            if let Some((sps, pps)) = prefix {
+                Self::config(&mut config, sps, pps);
             }
-            annexb(&mut b, avcc);
-            f.write_all(&b)?;
+            if key && self.file.is_some() {
+                b.extend_from_slice(&config);
+            }
         }
-        self.last_shown = id;
-        link.send(0x02, &id.to_be_bytes())
+        if let Some(f) = &self.file {
+            annexb(&mut b, avcc);
+            f.lock().unwrap().write_all(&b)?;
+        }
+        Ok(())
     }
-    fn config(&mut self, sps: &[u8], pps: &[u8]) {
-        self.sps_pps.clear();
+
+    fn config(out: &mut Vec<u8>, sps: &[u8], pps: &[u8]) {
+        out.clear();
         for x in [sps, pps] {
-            self.sps_pps.extend_from_slice(&[0, 0, 0, 1]);
-            self.sps_pps.extend_from_slice(x);
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            out.extend_from_slice(x);
+        }
+    }
+}
+
+fn parameter_sets(data: &[u8]) -> Result<(&[u8], &[u8], &[u8])> {
+    fn take(data: &[u8]) -> Option<(&[u8], &[u8])> {
+        let (&[a, b], rest) = data.split_first_chunk::<2>()?;
+        rest.split_at_checked(u16::from_be_bytes([a, b]) as usize)
+    }
+    let (sps, rest) = take(data).context("short SPS")?;
+    let (pps, rest) = take(rest).context("short PPS")?;
+    Ok((sps, pps, rest))
+}
+
+fn parse_config(p: &[u8]) -> Result<(u16, u16, &[u8], &[u8])> {
+    let (&[a, b, c, d], data) = p.split_first_chunk::<4>().context("short CONFIG")?;
+    let (sps, pps, _) = parameter_sets(data).context("invalid CONFIG")?;
+    Ok((u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]), sps, pps))
+}
+
+fn parse_frame(p: &[u8]) -> Result<(u32, bool, &[u8])> {
+    let (h, data) = p.split_first_chunk::<5>().context("short FRAME")?;
+    Ok((u32::from_be_bytes(h[..4].try_into()?), h[4] & 1 != 0, data))
+}
+
+fn audio_config(p: &[u8]) -> Result<(u32, u8, Option<u8>)> {
+    let h = p.first_chunk::<5>().context("short AUDIO_CONFIG")?;
+    Ok((u32::from_be_bytes(h[..4].try_into()?), h[4], p.get(5).copied()))
+}
+
+fn audio_payload(body: &[u8]) -> Result<&[u8]> {
+    body.get(5..).context("short UDP audio header")
+}
+
+struct Chunk<'a> {
+    id: u32,
+    index: usize,
+    count: usize,
+    flags: u8,
+    total: usize,
+    data: &'a [u8],
+}
+
+impl<'a> Chunk<'a> {
+    fn parse(body: &'a [u8]) -> Result<Self> {
+        let (h, data) = body.split_first_chunk::<14>().context("short UDP video header")?;
+        let index = u16::from_be_bytes([h[5], h[6]]) as usize;
+        let count = u16::from_be_bytes([h[7], h[8]]) as usize;
+        let total = u32::from_be_bytes(h[10..14].try_into()?) as usize;
+        if index >= count || total == 0 || total > count * 1200 || data.len() > 1200 {
+            bail!("invalid UDP chunk {index}/{count}, frame length {total}");
+        }
+        Ok(Self {
+            id: u32::from_be_bytes(h[1..5].try_into()?),
+            index, count, flags: h[9], total, data,
+        })
+    }
+}
+
+struct Pending {
+    started: Instant,
+    flags: u8,
+    total: usize,
+    count: usize,
+    chunks: BTreeMap<usize, Vec<u8>>,
+    nacked: bool,
+    ready: Option<Vec<u8>>,
+}
+
+struct Frame {
+    id: u32,
+    flags: u8,
+    data: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Queue {
+    frames: BTreeMap<u32, Pending>,
+    next: Option<u32>,
+    shown: Option<Instant>,
+    waiting: bool,
+    last_request: Option<Instant>,
+}
+
+impl Queue {
+    fn insert(&mut self, c: Chunk<'_>, now: Instant) -> Result<()> {
+        if self.next.is_some_and(|next| c.id < next) {
+            return Ok(());
+        }
+        if self.waiting && c.flags & 5 == 0 && self.frames.range(..c.id).next().is_none() {
+            return Ok(());
+        }
+        let f = self.frames.entry(c.id).or_insert_with(|| Pending {
+            started: now, flags: c.flags, total: c.total, count: c.count,
+            chunks: BTreeMap::new(), nacked: false, ready: None,
+        });
+        if (f.flags, f.total, f.count) != (c.flags, c.total, c.count) {
+            bail!("inconsistent chunks for frame {}", c.id);
+        }
+        if f.ready.is_some() {
+            return Ok(());
+        }
+        f.chunks.insert(c.index, c.data.to_vec());
+        if f.chunks.len() == f.count {
+            let mut data: Vec<_> = f.chunks.values().flatten().copied().collect();
+            if data.len() < f.total {
+                bail!("short UDP frame {}", c.id);
+            }
+            data.truncate(f.total);
+            if f.flags & 2 != 0 {
+                parameter_sets(&data).context("invalid UDP config prefix")?;
+            }
+            f.chunks.clear();
+            f.ready = Some(data);
+        }
+        Ok(())
+    }
+
+    fn pop(&mut self, now: Instant) -> Option<Frame> {
+        let expected = self.next.unwrap_or(*self.frames.first_key_value()?.0);
+        let (&id, _) = self.frames.iter().find(|&(&id, f)| {
+            f.ready.is_some() && ((!self.waiting && id == expected) || f.flags & 5 != 0)
+        })?;
+        self.frames = self.frames.split_off(&id);
+        let (_, f) = self.frames.pop_first()?;
+        self.next = Some(id.saturating_add(1));
+        self.shown = Some(now);
+        self.waiting = false;
+        Some(Frame { id, flags: f.flags, data: f.ready? })
+    }
+
+    fn expire(&mut self, now: Instant) -> u64 {
+        let Some((&id, first)) = self.frames.first_key_value() else { return 0 };
+        let missing = !self.waiting && self.next.is_some_and(|n| n < id);
+        let limit = if !missing && first.flags & 1 != 0 { 400 } else { 150 };
+        if now.duration_since(self.shown.unwrap_or(first.started)) < Duration::from_millis(limit) {
+            return 0;
+        }
+        // Keep a later independent frame and its dependents, even if still assembling.
+        let before = self.frames.len();
+        while let Some((&key, f)) = self.frames.first_key_value() {
+            if (missing || key != id) && f.flags & 5 != 0 {
+                break;
+            }
+            self.next = Some(key.saturating_add(1));
+            self.frames.pop_first();
+        }
+        self.waiting = true;
+        self.shown = None;
+        (before - self.frames.len()) as u64 + u64::from(missing)
+    }
+
+    fn request_key(&mut self, now: Instant) -> bool {
+        if !self.waiting || !self.frames.is_empty()
+            || self.last_request.is_some_and(|t| now.duration_since(t) < Duration::from_millis(300))
+        {
+            return false;
+        }
+        self.last_request = Some(now);
+        true
+    }
+
+    fn nack(&mut self, now: Instant, link: &Link) {
+        for (id, f) in &mut self.frames {
+            if f.ready.is_some() || f.nacked || now.duration_since(f.started) < Duration::from_millis(30) {
+                continue;
+            }
+            f.nacked = true;
+            let mut p = id.to_be_bytes().to_vec();
+            p.extend_from_slice(&((f.count - f.chunks.len()) as u16).to_be_bytes());
+            for i in 0..f.count {
+                if !f.chunks.contains_key(&i) {
+                    p.extend_from_slice(&(i as u16).to_be_bytes());
+                }
+            }
+            let _ = link.send(0x17, &p);
         }
     }
 }
@@ -371,7 +571,7 @@ fn main() -> Result<()> {
 
     let udp = if args.udp {
         let u = UdpSocket::bind("0.0.0.0:0")?;
-        u.set_read_timeout(Some(Duration::from_millis(100)))?;
+        u.set_read_timeout(Some(Duration::from_millis(10)))?;
         link.send(0x15, &u.local_addr()?.port().to_be_bytes())?;
         Some(u)
     } else {
@@ -379,7 +579,10 @@ fn main() -> Result<()> {
     };
 
     let counters = Arc::new(Mutex::new(Counters::default()));
-    let video = Arc::new(Mutex::new(Video { file: args.out.as_ref().map(std::fs::File::create).transpose()?, sps_pps: Vec::new(), last_shown: 0 }));
+    let video = Arc::new(Video {
+        file: args.out.as_ref().map(std::fs::File::create).transpose()?.map(Mutex::new),
+        sps_pps: Mutex::new(Vec::new()),
+    });
     let stop = Arc::new(AtomicBool::new(false));
     let first_frame_ms = Arc::new(AtomicU64::new(0));
     let stats_lines: Arc<Mutex<Vec<String>>> = Default::default();
@@ -390,35 +593,27 @@ fn main() -> Result<()> {
         std::thread::spawn(move || -> Result<()> {
             reader.r.set_read_timeout(Some(Duration::from_millis(500)))?;
             while !stop.load(Ordering::SeqCst) {
-                let (ty, p) = match reader.recv() {
+                let (ty, p) = match reader.recv(&stop) {
                     Ok(m) => m,
-                    Err(e) => {
-                        if let Some(io) = e.downcast_ref::<std::io::Error>() {
-                            if matches!(io.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
-                                continue;
-                            }
-                        }
-                        return Err(e);
-                    }
+                    Err(_) if stop.load(Ordering::SeqCst) => break,
+                    Err(e) => return Err(e),
                 };
                 match ty {
                     0x81 => {
-                        let n1 = u16::from_be_bytes([p[4], p[5]]) as usize;
-                        let sps = &p[6..6 + n1];
-                        let n2 = u16::from_be_bytes([p[6 + n1], p[7 + n1]]) as usize;
-                        let pps = &p[8 + n1..8 + n1 + n2];
+                        let (width, height, sps, pps) = parse_config(&p)?;
                         println!("CONFIG {}x{} sps {} B (profile {:#04x} level {}), pps {} B",
-                            u16::from_be_bytes([p[0], p[1]]), u16::from_be_bytes([p[2], p[3]]), sps.len(), sps.get(1).copied().unwrap_or(0), sps.get(3).copied().unwrap_or(0), pps.len());
-                        video.lock().unwrap().config(sps, pps);
+                            width, height, sps.len(), sps.get(1).copied().unwrap_or(0), sps.get(3).copied().unwrap_or(0), pps.len());
+                        Video::config(&mut video.sps_pps.lock().unwrap(), sps, pps);
                         counters.lock().unwrap().configs += 1;
                     }
                     0x82 => {
-                        let id = u32::from_be_bytes(p[..4].try_into()?);
+                        let (id, key, data) = parse_frame(&p)?;
                         if first.load(Ordering::SeqCst) == 0 {
                             first.store(t0.elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
                         }
-                        let mut c = counters.lock().unwrap();
-                        video.lock().unwrap().frame(&mut c, &link, id, p[4] & 1 != 0, &p[5..])?;
+                        video.frame(key, data, None)?;
+                        counters.lock().unwrap().record(key, data.len());
+                        link.send(0x02, &id.to_be_bytes())?;
                     }
                     0x83 => link.send(0x03, &p)?,
                     0x84 => {
@@ -426,7 +621,11 @@ fn main() -> Result<()> {
                         println!("STATS {s}");
                         stats_lines.lock().unwrap().push(s);
                     }
-                    0x85 => println!("AUDIO_CONFIG {} Hz, {} ch", u32::from_be_bytes(p[..4].try_into()?), p[4]),
+                    0x85 => {
+                        let (rate, channels, codec) = audio_config(&p)?;
+                        let suffix = codec.map(|c| format!(", codec {c}")).unwrap_or_default();
+                        println!("AUDIO_CONFIG {rate} Hz, {channels} ch{suffix}");
+                    }
                     0x86 => counters.lock().unwrap().audio_bytes += p.len() as u64,
                     0x87 => println!("AUDIO_STATE {}", if p.first() == Some(&1) { "iPad" } else { "computer" }),
                     0x88 => bail!("host busy: {}", String::from_utf8_lossy(&p)),
@@ -442,14 +641,20 @@ fn main() -> Result<()> {
     let udp_thread = udp.map(|u| {
         let (link, counters, video, stop, first) = (link.clone(), counters.clone(), video.clone(), stop.clone(), first_frame_ms.clone());
         std::thread::spawn(move || -> Result<()> {
-            let mut parts: HashMap<u32, (Instant, u8, usize, Vec<Option<Vec<u8>>>, bool)> = HashMap::new();
+            let mut queue = Queue::default();
             let mut buf = vec![0u8; 2048];
-            let mut done: u32 = 0;
             while !stop.load(Ordering::SeqCst) {
-                let n = match u.recv(&mut buf) {
-                    Ok(n) => n,
-                    Err(_) => continue,
-                };
+                let packet = u.recv(&mut buf);
+                let now = Instant::now();
+                let dropped = queue.expire(now);
+                if dropped > 0 {
+                    counters.lock().unwrap().udp_dropped += dropped;
+                    if queue.request_key(now) {
+                        link.send(0x04, &[])?;
+                    }
+                }
+                queue.nack(now, &link);
+                let Ok(n) = packet else { continue };
                 if n < 8 + 16 + 1 {
                     continue;
                 }
@@ -466,69 +671,39 @@ fn main() -> Result<()> {
                 }
                 match body[0] {
                     1 => {
-                        let id = u32::from_be_bytes(body[1..5].try_into()?);
-                        let idx = u16::from_be_bytes([body[5], body[6]]) as usize;
-                        let count = u16::from_be_bytes([body[7], body[8]]) as usize;
-                        let flags = body[9];
-                        let total = u32::from_be_bytes(body[10..14].try_into()?) as usize;
-                        if id <= done && done != 0 {
+                        if let Err(e) = Chunk::parse(&body).and_then(|c| queue.insert(c, now)) {
+                            eprintln!("UDP video: {e:#}");
                             continue;
                         }
-                        let e = parts.entry(id).or_insert_with(|| (Instant::now(), flags, total, vec![None; count], false));
-                        if idx < e.3.len() {
-                            e.3[idx] = Some(body[14..].to_vec());
+                        if queue.request_key(now) {
+                            link.send(0x04, &[])?;
                         }
-                        if e.3.iter().all(|x| x.is_some()) {
-                            let (_, flags, total, chunks, _) = parts.remove(&id).unwrap();
-                            let mut data: Vec<u8> = chunks.into_iter().flatten().flatten().collect();
-                            data.truncate(total);
-                            let mut off = 0;
-                            let mut v = video.lock().unwrap();
-                            if flags & 2 != 0 {
-                                let n1 = u16::from_be_bytes([data[0], data[1]]) as usize;
-                                let sps = data[2..2 + n1].to_vec();
-                                let n2 = u16::from_be_bytes([data[2 + n1], data[3 + n1]]) as usize;
-                                let pps = data[4 + n1..4 + n1 + n2].to_vec();
-                                v.config(&sps, &pps);
-                                off = 4 + n1 + n2;
-                            }
+                        while let Some(frame) = queue.pop(now) {
+                            let key = frame.flags & 1 != 0;
+                            let (prefix, data) = if frame.flags & 2 != 0 {
+                                let (sps, pps, rest) = parameter_sets(&frame.data)?;
+                                (Some((sps, pps)), rest)
+                            } else {
+                                (None, frame.data.as_slice())
+                            };
+                            video.frame(key, data, prefix)?;
                             if first.load(Ordering::SeqCst) == 0 {
                                 first.store(t0.elapsed().as_millis() as u64 + 1, Ordering::SeqCst);
                             }
-                            let mut c = counters.lock().unwrap();
-                            c.udp_frames += 1;
-                            v.frame(&mut c, &link, id, flags & 1 != 0, &data[off..])?;
-                            done = done.max(id);
+                            {
+                                let mut c = counters.lock().unwrap();
+                                c.udp_frames += 1;
+                                c.record(key, data.len());
+                            }
+                            link.send(0x02, &frame.id.to_be_bytes())?;
                         }
                     }
-                    3 => counters.lock().unwrap().audio_bytes += (body.len() - 5) as u64,
+                    3 => match audio_payload(&body) {
+                        Ok(data) => counters.lock().unwrap().audio_bytes += data.len() as u64,
+                        Err(e) => eprintln!("{e}"),
+                    },
                     4 => println!("UDP probe received"),
                     _ => {}
-                }
-                // NACK chunks of frames older than 30 ms once; drop after 150 ms
-                let now = Instant::now();
-                let mut dropped = 0;
-                parts.retain(|id, (t, _, _, chunks, nacked)| {
-                    let age = now.duration_since(*t);
-                    if age > Duration::from_millis(150) {
-                        dropped += 1;
-                        return false;
-                    }
-                    if age > Duration::from_millis(30) && !*nacked {
-                        *nacked = true;
-                        let missing: Vec<u16> = chunks.iter().enumerate().filter(|(_, c)| c.is_none()).map(|(i, _)| i as u16).collect();
-                        let mut p = id.to_be_bytes().to_vec();
-                        p.extend_from_slice(&(missing.len() as u16).to_be_bytes());
-                        for m in missing {
-                            p.extend_from_slice(&m.to_be_bytes());
-                        }
-                        let _ = link.send(0x17, &p);
-                    }
-                    true
-                });
-                if dropped > 0 {
-                    counters.lock().unwrap().udp_dropped += dropped;
-                    let _ = link.send(0x04, &[]);
                 }
             }
             Ok(())
@@ -579,4 +754,118 @@ fn main() -> Result<()> {
         bail!("no video received");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_messages() {
+        let config = [0, 1, 0, 2, 0, 1, 7, 0, 1, 8];
+        for n in 0..config.len() {
+            assert!(parse_config(&config[..n]).is_err());
+            if n >= 4 {
+                assert!(parameter_sets(&config[4..n]).is_err());
+            }
+        }
+        assert!(parse_config(&config).is_ok());
+        for n in 0..5 {
+            assert!(parse_frame(&config[..n]).is_err());
+            assert!(audio_config(&config[..n]).is_err());
+            assert!(audio_payload(&config[..n]).is_err());
+        }
+        assert_eq!(audio_config(&config[..5]).unwrap().2, None);
+        assert_eq!(audio_config(&config[..6]).unwrap().2, Some(1));
+        for n in 0..14 {
+            assert!(Chunk::parse(&[0; 14][..n]).is_err());
+        }
+    }
+
+    #[test]
+    fn tcp_read_keeps_partial_header_and_body() {
+        struct Slow(&'static [u8], bool);
+        impl Read for Slow {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 = !self.1;
+                if !self.1 {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
+                self.0.read(&mut buf[..1])
+            }
+        }
+        let mut r = Slow(&[0, 0, 0, 2, 1, 2], false);
+        assert_eq!(read_frame(&mut r, &AtomicBool::new(false)).unwrap(), [1, 2]);
+    }
+
+    fn chunk(id: u32, index: usize, count: usize, flags: u8) -> Chunk<'static> {
+        Chunk { id, index, count, flags, total: count, data: &[1] }
+    }
+
+    #[test]
+    fn udp_bad_prefix_is_not_shown() {
+        let now = Instant::now();
+        let mut q = Queue::default();
+        assert!(q.insert(chunk(100, 0, 1, 3), now).is_err());
+        assert!(q.pop(now).is_none());
+    }
+
+    #[test]
+    fn udp_missing_whole_frame_expires_from_last_shown() {
+        let now = Instant::now();
+        let mut q = Queue::default();
+        q.insert(chunk(99, 0, 1, 1), now).unwrap();
+        assert_eq!(q.pop(now).unwrap().id, 99);
+        q.insert(chunk(101, 0, 1, 0), now + Duration::from_millis(100)).unwrap();
+        let later = now + Duration::from_millis(150);
+        assert_eq!(q.expire(later), 2);
+        assert!(q.request_key(later));
+        assert!(!q.request_key(later + Duration::from_millis(299)));
+        assert!(q.request_key(later + Duration::from_millis(300)));
+        assert!(q.pop(later).is_none());
+    }
+
+    #[test]
+    fn udp_waits_for_previous_frame() {
+        let now = Instant::now();
+        let mut q = Queue::default();
+        q.insert(chunk(100, 0, 2, 0), now).unwrap();
+        q.insert(chunk(101, 0, 1, 0), now).unwrap();
+        assert!(q.pop(now).is_none());
+        q.insert(chunk(100, 1, 2, 0), now).unwrap();
+        assert_eq!(q.pop(now).unwrap().id, 100);
+        assert_eq!(q.pop(now).unwrap().id, 101);
+    }
+
+    #[test]
+    fn udp_expires_dependencies_and_resumes_at_sync_frame() {
+        for (flags, limit) in [(0, 150), (1, 400)] {
+            let now = Instant::now();
+            let mut q = Queue::default();
+            q.insert(chunk(100, 0, 2, flags), now).unwrap();
+            q.insert(chunk(101, 0, 1, 0), now).unwrap();
+            assert_eq!(q.expire(now + Duration::from_millis(limit - 1)), 0);
+            let later = now + Duration::from_millis(limit);
+            assert_eq!(q.expire(later), 2);
+            q.insert(chunk(100, 1, 2, flags), later).unwrap();
+            q.insert(chunk(102, 0, 1, 0), later).unwrap();
+            assert!(q.pop(later).is_none());
+            q.insert(chunk(103, 0, 1, 4), later).unwrap();
+            assert_eq!(q.pop(later).unwrap().id, 103);
+        }
+    }
+
+    #[test]
+    fn udp_only_sync_frames_can_jump_a_gap() {
+        for flags in [1, 4] {
+            let now = Instant::now();
+            let mut q = Queue::default();
+            q.insert(chunk(99, 0, 1, 1), now).unwrap();
+            assert_eq!(q.pop(now).unwrap().id, 99);
+            q.insert(chunk(101, 0, 1, 0), now).unwrap();
+            assert!(q.pop(now).is_none());
+            q.insert(chunk(102, 0, 1, flags), now).unwrap();
+            assert_eq!(q.pop(now).unwrap().id, 102);
+        }
+    }
 }
