@@ -10,6 +10,7 @@
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
 #import <VideoToolbox/VideoToolbox.h>
+#include "../../macos/ipd_encoder.h"
 #include <mach/mach_time.h>
 #include <stdatomic.h>
 #include <pthread.h>
@@ -489,12 +490,6 @@ static const int kRestartFailures = 30;
 }
 @end
 
-static BOOL setProp(VTCompressionSessionRef s, CFStringRef key, CFTypeRef value) {
-    OSStatus st = VTSessionSetProperty(s, key, value);
-    if (st != noErr) fprintf(stderr, "VideoToolbox: property %s rejected (%d)\n", [(__bridge NSString *)key UTF8String], (int)st);
-    return st == noErr;
-}
-
 void *ipd_mac_stream_start(uint32_t displayID, uint32_t w, uint32_t h, uint32_t fps, uint32_t kbps,
                            ipd_config_cb cfgcb, ipd_frame_cb framecb, void *ctx, char *err, size_t errLen) {
     @autoreleasepool {
@@ -515,19 +510,10 @@ void *ipd_mac_stream_start(uint32_t displayID, uint32_t w, uint32_t h, uint32_t 
         }
         if (st != noErr) { snprintf(err, errLen, "VTCompressionSessionCreate: %d", (int)st); return NULL; }
         VTCompressionSessionRef e = s->_enc;
-        setProp(e, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
-        setProp(e, kVTCompressionPropertyKey_ProfileLevel,
-                lowLatency ? kVTProfileLevel_H264_ConstrainedHigh_AutoLevel : kVTProfileLevel_H264_High_AutoLevel);
-        setProp(e, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        setProp(e, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef)@(fps * 60));
-        setProp(e, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFTypeRef)@(fps));
-        setProp(e, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(kbps * 1000));
-        setProp(e, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFTypeRef)@[@(kbps * 1000 / 8 * 3 / 2), @1]);
-        if (!lowLatency) setProp(e, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFTypeRef)@0);
         // long-term references: after a loss the next frame refers to one the client has shown instead of
         // being a keyframe (host/macos/ltr-check.sh shows it on this encoder)
         s->_ltrAcks = [NSMutableArray array];
-        if (@available(macOS 12.0, *)) s->_ltr = lowLatency && VTSessionSetProperty(e, kVTCompressionPropertyKey_EnableLTR, kCFBooleanTrue) == noErr;
+        s->_ltr = ipdConfigureEncoder(e, fps, kbps, lowLatency);
         VTCompressionSessionPrepareToEncodeFrames(e);
         fprintf(stderr, "encoder: H.264 %ux%u, %s%s\n", w, h, lowLatency ? "low-latency rate control" : "normal rate control (low-latency unavailable)",
                 s->_ltr ? ", long-term references" : "");
@@ -593,8 +579,7 @@ void ipd_mac_stream_set_bitrate(void *h, uint32_t kbps) {
     IPDStream *s = (__bridge IPDStream *)h;
     dispatch_async(s->_q, ^{
         if (atomic_load(&s->_stopped) || !s->_enc) return;
-        setProp(s->_enc, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(kbps * 1000));
-        setProp(s->_enc, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFTypeRef)@[@(kbps * 1000 / 8 * 3 / 2), @1]);
+        ipdSetBitrate(s->_enc, kbps);
     });
 }
 

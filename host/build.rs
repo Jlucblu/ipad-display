@@ -32,6 +32,7 @@ fn main() {
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if os == "macos" {
         println!("cargo:rerun-if-changed=src/platform/macos_shim.m");
+        println!("cargo:rerun-if-changed=macos/ipd_encoder.h"); // included by the shim
         println!("cargo:rerun-if-changed=src/platform/macos_app.m");
         cc::Build::new()
             .file("src/platform/macos_shim.m")

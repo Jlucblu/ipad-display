@@ -2,7 +2,7 @@
 // frames 0-69 are shown and acknowledged, 70-74 are lost, frame 75 is encoded with ForceLTRRefresh, and a
 // decoder that never saw 70-74 must reproduce 75-89. Run: host/macos/ltr-check.sh
 #import <Foundation/Foundation.h>
-#import <VideoToolbox/VideoToolbox.h>
+#include "ipd_encoder.h"
 #import <CoreMedia/CoreMedia.h>
 #include <math.h>
 
@@ -17,7 +17,6 @@ static void encoded(void *ref, void *frameRef, OSStatus st, VTEncodeInfoFlags f,
     CFArrayRef atts = CMSampleBufferGetSampleAttachmentsArray(sb, false);
     CFDictionaryRef a = atts && CFArrayGetCount(atts) ? CFArrayGetValueAtIndex(atts, 0) : NULL;
     outs[i].key = !(a && CFDictionaryContainsKey(a, kCMSampleAttachmentKey_NotSync));
-    outs[i].token = -1;
     CFNumberRef tok = a ? CFDictionaryGetValue(a, kVTSampleAttachmentKey_RequireLTRAcknowledgementToken) : NULL;
     if (!tok) tok = CMGetAttachment(sb, kVTSampleAttachmentKey_RequireLTRAcknowledgementToken, NULL);
     if (getenv("LTR_DEBUG") && i < 3) {
@@ -76,13 +75,8 @@ int main(void) {
         VTCompressionSessionRef e;
         OSStatus st = VTCompressionSessionCreate(NULL, W, H, kCMVideoCodecType_H264, (__bridge CFDictionaryRef)spec, NULL, NULL, encoded, NULL, &e);
         if (st) { printf("FAIL  no low-latency encoder (%d)\n", (int)st); return 1; }
-        VTSessionSetProperty(e, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
-        VTSessionSetProperty(e, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_ConstrainedHigh_AutoLevel);
-        VTSessionSetProperty(e, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        VTSessionSetProperty(e, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFTypeRef)@(4000000));
-        st = VTSessionSetProperty(e, kVTCompressionPropertyKey_EnableLTR, kCFBooleanTrue);
-        printf("EnableLTR: %d\n", (int)st);
-        if (st) { printf("FAIL  LTR not supported by this encoder\n"); return 1; }
+        if (!ipdConfigureEncoder(e, 60, 4000, YES)) { printf("FAIL  LTR not supported by this encoder\n"); return 1; }
+        for (int i = 0; i < N; i++) outs[i].token = -1;
 
         NSMutableArray *acked = [NSMutableArray array];
         for (int i = 0; i < N; i++) {
@@ -92,8 +86,11 @@ int main(void) {
             CVPixelBufferRef pb = frame(i);
             st = VTCompressionSessionEncodeFrame(e, pb, CMTimeMake(i, 60), CMTimeMake(1, 60), (__bridge CFDictionaryRef)props, (void *)(intptr_t)i, NULL);
             CVPixelBufferRelease(pb);
-            VTCompressionSessionCompleteFrames(e, kCMTimeInvalid);
-            // the client shows frames 0-9 right away and acknowledges them; 10-14 never arrive
+            if (st) { fprintf(stderr, "EncodeFrame %d failed: %d\n", i, (int)st); return 1; }
+            st = VTCompressionSessionCompleteFrames(e, kCMTimeInvalid);
+            if (st) { fprintf(stderr, "CompleteFrames %d failed: %d\n", i, (int)st); return 1; }
+            if (!outs[i].sb) { fprintf(stderr, "Missing encoded frame %d\n", i); return 1; }
+            // Acknowledge frames before LOST. Frames from LOST through REFRESH - 1 never arrive.
             if (i < LOST && outs[i].token >= 0) [acked addObject:@(outs[i].token)];
         }
         for (int i = 0; i < N; i++) if (outs[i].key || outs[i].token >= 0 || i >= LOST - 1) printf("frame %2d: %6zu bytes%s%s\n", i, outs[i].size, outs[i].key ? " KEY" : "", outs[i].token >= 0 ? [NSString stringWithFormat:@" ltr %ld", outs[i].token].UTF8String : "");
