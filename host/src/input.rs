@@ -5,7 +5,8 @@
 //! (100–500 ms on the iPad's Wi-Fi): the cursor stalls, then jumps. A lost move does not matter, the next
 //! one carries the newer position. Button presses must not get lost or doubled, so each has a number:
 //! the client repeats its last presses in every datagram and also sends them over TCP; whichever copy
-//! comes first is applied, the others are ignored.
+//! comes first is applied, the others are ignored. Over UDP a press applies only in turn; after a gap
+//! the TCP copies fill it.
 use crate::platform::{MouseButton, PointerAction};
 
 /// Datagram bodies from the client.
@@ -24,7 +25,7 @@ pub enum Cmd {
 pub struct InputMerge {
     /// newest datagram seq whose position was applied
     last_seq: Option<u64>,
-    /// number of the last press / release applied
+    /// number of the last press / release applied (None: none yet this session)
     applied: Option<u16>,
 }
 
@@ -45,6 +46,17 @@ impl InputMerge {
         self.applied.is_none_or(|a| (n.wrapping_sub(a) as i16) > 0)
     }
 
+    /// Over UDP only the very next press applies (a session's first is number 0). After a gap the
+    /// missing one is still on its way over TCP, which brings every press in order: applying a later one
+    /// now would lose it (a release before its press). And a client may still repeat presses from its
+    /// previous session, which must not click again.
+    fn next(&self, n: u16) -> bool {
+        match self.applied {
+            None => n == 0,
+            Some(a) => n == a.wrapping_add(1),
+        }
+    }
+
     /// An INPUT body (after the kind byte): u16 x · u16 y · u32 client ms · u8 n ·
     /// n × (u16 number · u8 action (1 down, 2 up) · u8 button · u16 x · u16 y), oldest first.
     /// Returns the client's send time for the touch-path meter when the position was new.
@@ -62,7 +74,7 @@ impl InputMerge {
                 2 => PointerAction::Up,
                 _ => continue,
             };
-            if self.newer(num) {
+            if self.next(num) {
                 self.applied = Some(num);
                 out.push(Cmd::Pointer(action, button(t[3]), coord(&t[4..6]), coord(&t[6..8])));
             }
@@ -124,6 +136,7 @@ mod tests {
     fn client_layout() {
         let b = [0xFF, 0xFF, 0x80, 0x00, 0x01, 0x02, 0x03, 0x04, 1, 0x00, 0x07, 1, 1, 0x01, 0x02, 0x03, 0x04];
         let mut m = InputMerge::default();
+        assert!(m.tcp(Up, Some(6)));
         let mut out = Vec::new();
         assert_eq!(m.datagram(1, &b, &mut out), Some(0x01020304));
         assert_eq!(
@@ -156,7 +169,7 @@ mod tests {
     #[test]
     fn a_press_repeated_in_later_datagrams_is_applied_once() {
         let mut m = InputMerge::default();
-        let down = (1, 1, 0, 10, 20);
+        let down = (0, 1, 0, 10, 20);
         let first = run(&mut m, 1, &body(10, 20, 0, &[down]));
         assert_eq!(first[0], Cmd::Pointer(Down, Left, 10.0 / 65535.0, 20.0 / 65535.0));
         assert_eq!(first.len(), 2); // the press, then the position
@@ -169,7 +182,7 @@ mod tests {
     fn a_lost_datagram_does_not_lose_the_click() {
         let mut m = InputMerge::default();
         // the datagrams with the press (1) and release (2) were lost; a later one still lists both
-        let out = run(&mut m, 9, &body(5, 5, 0, &[(1, 1, 1, 5, 5), (2, 2, 1, 5, 5)]));
+        let out = run(&mut m, 9, &body(5, 5, 0, &[(0, 1, 1, 5, 5), (1, 2, 1, 5, 5)]));
         assert_eq!(
             out[..2],
             [Cmd::Pointer(Down, Right, 5.0 / 65535.0, 5.0 / 65535.0), Cmd::Pointer(Up, Right, 5.0 / 65535.0, 5.0 / 65535.0)]
@@ -180,13 +193,14 @@ mod tests {
     fn a_late_datagram_still_brings_a_press_but_not_its_position() {
         let mut m = InputMerge::default();
         run(&mut m, 10, &body(500, 500, 0, &[]));
-        let out = run(&mut m, 8, &body(100, 100, 0, &[(1, 1, 0, 100, 100)]));
+        let out = run(&mut m, 8, &body(100, 100, 0, &[(0, 1, 0, 100, 100)]));
         assert_eq!(out, vec![Cmd::Pointer(Down, Left, 100.0 / 65535.0, 100.0 / 65535.0)]);
     }
 
     #[test]
     fn tcp_copy_after_udp_is_ignored_and_the_other_way_round() {
         let mut m = InputMerge::default();
+        assert!(m.tcp(Up, Some(6)));
         run(&mut m, 1, &body(0, 0, 0, &[(7, 1, 0, 0, 0)]));
         assert!(!m.tcp(Down, Some(7))); // UDP was first
         assert!(m.tcp(Up, Some(8))); // TCP first this time
@@ -207,6 +221,34 @@ mod tests {
         assert!(m.tcp(Down, Some(65535)));
         assert!(m.tcp(Up, Some(0)));
         assert!(!m.tcp(Up, Some(65535)));
+    }
+
+    /// a press over UDP applies only as the next number; one after a gap waits for TCP, which brings
+    /// every press in order
+    #[test]
+    fn a_press_after_a_gap_waits_for_tcp() {
+        let mut m = InputMerge::default();
+        assert!(m.tcp(Up, Some(10)));
+        // 11 was lost with its datagrams (more than the client repeats); 12 and 13 arrive over UDP
+        assert_eq!(run(&mut m, 1, &body(0, 0, 0, &[(12, 1, 0, 0, 0), (13, 2, 0, 0, 0)])).len(), 1); // just the move
+        assert!(m.tcp(Down, Some(11)));
+        assert!(m.tcp(Down, Some(12)));
+        // UDP may go on from here
+        let out = run(&mut m, 2, &body(0, 0, 0, &[(12, 1, 0, 0, 0), (13, 2, 0, 0, 0)]));
+        assert_eq!(out[0], Cmd::Pointer(Up, Left, 0.0, 0.0));
+        assert!(!m.tcp(Up, Some(13)));
+    }
+
+    /// presses a client still repeats from its previous session must not click again in this one
+    #[test]
+    fn presses_left_from_a_previous_session_are_not_replayed() {
+        let mut m = InputMerge::default();
+        assert_eq!(run(&mut m, 1, &body(0, 0, 0, &[(57, 1, 0, 9, 9), (58, 2, 0, 9, 9)])).len(), 1);
+        // the session's first press comes over TCP (an older client numbers on), UDP follows on from it
+        assert!(m.tcp(Down, Some(59)));
+        let out = run(&mut m, 2, &body(0, 0, 0, &[(58, 2, 0, 9, 9), (59, 1, 0, 0, 0), (60, 2, 0, 0, 0)]));
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0], Cmd::Pointer(Up, Left, 0.0, 0.0));
     }
 
     #[test]

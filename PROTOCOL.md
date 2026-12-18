@@ -131,7 +131,9 @@ The host answers the first input datagram with **0x8B INPUT_UDP** over TCP; from
 moves, frame acknowledgements and NACKs only over UDP (before that, and whenever UDP is off, over TCP).
 A position applies only if its datagram is newer than the last applied one. Presses are numbered and go
 over UDP (repeated in later datagrams and twice more within 45 ms) **and** over TCP (POINTER with the
-number): the host applies each number once, from whichever copy arrives first.
+number): the host applies each number once, from whichever copy arrives first. Over UDP only the next
+number applies (a session's first press is number 0): after a gap the host waits for the TCP copies,
+which come in order, and presses a client repeats from its previous session are ignored.
 
 Gestures (tap, long press, two fingers) are recognized by the client; the host only receives mouse events,
 so an OS adapter just needs to move the cursor, press buttons and scroll.

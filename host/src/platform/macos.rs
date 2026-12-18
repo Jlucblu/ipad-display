@@ -221,12 +221,15 @@ impl Stream for MacStream {
             unsafe { ipd_mac_key(code, mods as i32) }
         }
     }
+    fn release_input(&self) {
+        unsafe { ipd_mac_release_buttons() }
+    }
 }
 
 impl Drop for MacStream {
     fn drop(&mut self) {
         unsafe {
-            ipd_mac_release_buttons(); // client dropped mid-drag — do not leave a button held down
+            ipd_mac_release_buttons(); // also done at the end of each session; here in case one did not end cleanly
             ipd_mac_stream_stop(self.handle); // no more callbacks after this returns
             drop(Arc::from_raw(self.ctx as *const Sink));
         }

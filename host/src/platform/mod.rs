@@ -123,6 +123,9 @@ pub trait Stream: Send + Sync {
     fn key_text(&self, text: &str);
     /// presses a key: USB HID usage (page 7) with modifiers (bit 0 Ctrl, 1 Shift, 2 Alt, 3 Cmd/Win)
     fn key(&self, hid: u16, mods: u8);
+    /// The session ended: let go of held buttons and forget click and scroll state. The pipeline may be
+    /// kept for the next session, so this cannot wait for drop.
+    fn release_input(&self) {}
 }
 
 /// What the menu-bar item shows (app mode only).

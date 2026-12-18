@@ -595,6 +595,7 @@ pub fn run(
         res.and(rres).and(ares)
     });
     *audio.capture.lock().unwrap() = None; // stop audio first: it unmutes the computer
+    stream.release_input(); // the client may have dropped mid-drag; the pipeline outlives the session
     hub.return_pipeline(pipe); // kept briefly so a reconnect is quick
     crate::knock::session_ended(peer, &device, link, left.load(Ordering::SeqCst));
     if left.load(Ordering::SeqCst) {
@@ -662,11 +663,17 @@ fn input_loop(media: &Media, stream: &dyn Stream, stats: &Mutex<Stats>, w: &Mute
         match kind {
             crate::input::KIND_INPUT => {
                 cmds.clear();
-                let sent = media.input.lock().unwrap().datagram(seq, p, &mut cmds);
-                for c in &cmds {
-                    let Cmd::Pointer(a, b, x, y) = *c;
-                    stream.pointer(a, b, x, y);
-                }
+                let sent = {
+                    // held while the commands reach the OS: the TCP reader may hold a copy of the same
+                    // presses, and a release must never overtake its press
+                    let mut input = media.input.lock().unwrap();
+                    let sent = input.datagram(seq, p, &mut cmds);
+                    for c in &cmds {
+                        let Cmd::Pointer(a, b, x, y) = *c;
+                        stream.pointer(a, b, x, y);
+                    }
+                    sent
+                };
                 {
                     let mut s = stats.lock().unwrap();
                     if sent.is_some() {
@@ -1037,7 +1044,8 @@ fn reader_loop(
                 let y = u16::from_be_bytes([p[4], p[5]]) as f64 / 65535.0;
                 // newer clients number presses and send them over UDP too: apply whichever copy came first
                 let number = p.get(10..12).map(|b| u16::from_be_bytes([b[0], b[1]]));
-                if !media.input.lock().unwrap().tcp(action, number) {
+                let mut input = media.input.lock().unwrap(); // held until the OS has it: see input_loop
+                if !input.tcp(action, number) {
                     continue;
                 }
                 {
@@ -1051,10 +1059,12 @@ fn reader_loop(
                     }
                 }
                 stream.pointer(action, button, x, y);
+                drop(input);
             }
             c2h::SCROLL if p.len() >= 4 => {
                 let dx = i16::from_be_bytes([p[0], p[1]]) as f64 / 32767.0;
                 let dy = i16::from_be_bytes([p[2], p[3]]) as f64 / 32767.0;
+                let _input = media.input.lock().unwrap(); // the platform's pointer state is one, as in input_loop
                 stream.scroll(dx, dy);
             }
             c2h::UDP if p.len() >= 2 => {

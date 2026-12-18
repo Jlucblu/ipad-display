@@ -600,7 +600,8 @@ void ipd_mac_stream_stop(void *h) {
 }
 
 // ---------- input: mouse events from the client ----------
-// Called only from the session reader thread, so state lives in plain statics.
+// The session calls these one at a time (under its input lock: moves and presses come over both UDP and
+// TCP, on two threads), so state lives in plain statics.
 static int s_buttons;                 // bitmask of held buttons (1 << button)
 // gInputSinceFrame (declared above): pointer events since the last captured frame
 static int s_lastButton = -1;
@@ -699,7 +700,11 @@ void ipd_mac_scroll(uint32_t displayID, double dx, double dy) {
     CFRelease(e);
 }
 
+// The session ended: release held buttons, and the next session starts with no click or scroll state.
 void ipd_mac_release_buttons(void) {
+    s_lastButton = -1;
+    s_clickCount = 0;
+    s_scrollRemX = s_scrollRemY = 0;
     if (!s_buttons) return;
     CGEventRef cur = CGEventCreate(NULL);
     CGPoint p = cur ? CGEventGetLocation(cur) : CGPointZero;
