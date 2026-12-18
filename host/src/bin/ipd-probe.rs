@@ -178,13 +178,22 @@ fn handshake(mut s: TcpStream, args: &Args) -> Result<(Arc<Link>, Reader, [u8; 3
     let dir = state_dir();
     std::fs::create_dir_all(&dir)?;
     let idp = dir.join("identity");
-    let sk: [u8; 32] = match std::fs::read(&idp).ok().filter(|b| b.len() == 32) {
-        Some(b) => b.try_into().unwrap(),
-        None => {
+    let sk: [u8; 32] = match std::fs::read(&idp) {
+        Ok(bytes) => bytes.try_into().ok().with_context(|| format!("invalid identity in {}", idp.display()))?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             let k = random32();
-            std::fs::write(&idp, k)?;
+            let mut options = std::fs::OpenOptions::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options.write(true).create_new(true).open(&idp)
+                .and_then(|mut file| file.write_all(&k))
+                .with_context(|| format!("cannot write {}", idp.display()))?;
             k
         }
+        Err(err) => return Err(err).with_context(|| format!("cannot read {}", idp.display())),
     };
     let c_static = pubkey(&sk);
     let eph = random32();

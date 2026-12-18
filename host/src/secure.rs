@@ -4,7 +4,7 @@ use crate::conn::Conn;
 use crate::protocol::{c2h, h2c, read_frame, read_msg, write_msg};
 use anyhow::{bail, Context, Result};
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -24,6 +24,8 @@ mod ffi {
         pub fn crypto_wipe(p: *mut u8, n: usize);
     }
 }
+
+static PAIRING: Mutex<()> = Mutex::new(());
 
 const VERSION: u8 = 1;
 const TAG: usize = 16;
@@ -57,14 +59,35 @@ fn hex(b: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Option<[u8; 32]> {
-    if s.len() != 64 {
+    let bytes = s.as_bytes();
+    if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     let mut out = [0u8; 32];
     for (i, o) in out.iter_mut().enumerate() {
-        *o = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+        let pair = &bytes[i * 2..i * 2 + 2];
+        *o = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
     Some(out)
+}
+
+fn create_private(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.write(true).create_new(true).open(path)
+}
+
+#[cfg(unix)]
+fn restrict_permissions(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if path.metadata()?.permissions().mode() & 0o177 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 fn config_dir() -> PathBuf {
@@ -239,6 +262,7 @@ pub struct Security {
     sk: [u8; 32],
     pk: [u8; 32],
     pub name: String,
+    dir: PathBuf,
     trusted: Mutex<Vec<([u8; 32], String)>>,
     /// --pair: accept new devices without asking in the terminal (the iPad user still confirms)
     pub auto_pair: bool,
@@ -246,21 +270,29 @@ pub struct Security {
 
 impl Security {
     pub fn load(name: Option<String>, auto_pair: bool) -> Result<Self> {
-        let dir = config_dir();
+        Self::load_from(config_dir(), name, auto_pair)
+    }
+
+    fn load_from(dir: PathBuf, name: Option<String>, auto_pair: bool) -> Result<Self> {
         std::fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
         let key_path = dir.join("identity");
-        let sk = match std::fs::read_to_string(&key_path).ok().and_then(|s| unhex(s.trim())) {
-            Some(sk) => sk,
-            None => {
-                let sk = random32();
-                std::fs::write(&key_path, hex(&sk)).with_context(|| format!("cannot write {}", key_path.display()))?;
+        let sk = match std::fs::read_to_string(&key_path) {
+            Ok(text) => {
+                let sk = unhex(text.trim()).with_context(|| format!("invalid identity in {}", key_path.display()))?;
                 #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600));
+                if let Err(err) = restrict_permissions(&key_path) {
+                    eprintln!("cannot restrict permissions on {}: {err}", key_path.display());
                 }
                 sk
             }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let sk = random32();
+                create_private(&key_path)
+                    .and_then(|mut file| file.write_all(hex(&sk).as_bytes()))
+                    .with_context(|| format!("cannot write {}", key_path.display()))?;
+                sk
+            }
+            Err(err) => return Err(err).with_context(|| format!("cannot read {}", key_path.display())),
         };
         let trusted = std::fs::read_to_string(dir.join("trusted"))
             .unwrap_or_default()
@@ -274,7 +306,7 @@ impl Security {
             let h = gethostname::gethostname().to_string_lossy().into_owned();
             h.trim_end_matches(".local").to_string()
         });
-        Ok(Security { pk: public_key(&sk), sk, name, trusted: Mutex::new(trusted), auto_pair })
+        Ok(Security { pk: public_key(&sk), sk, name, dir, trusted: Mutex::new(trusted), auto_pair })
     }
 
     pub fn public_key(&self) -> [u8; 32] {
@@ -299,11 +331,21 @@ impl Security {
 
     fn trust(&self, pk: [u8; 32], name: &str) -> Result<()> {
         let mut t = self.trusted.lock().unwrap();
-        t.retain(|(k, _)| *k != pk);
-        t.push((pk, name.replace('\n', " ")));
-        let text: String = t.iter().map(|(k, n)| format!("{} {}\n", hex(k), n)).collect();
-        let path = config_dir().join("trusted");
-        std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))
+        let mut next = t.clone();
+        next.retain(|(k, _)| *k != pk);
+        next.push((pk, name.replace('\n', " ")));
+        let text: String = next.iter().map(|(k, n)| format!("{} {}\n", hex(k), n)).collect();
+        let path = self.dir.join("trusted");
+        let tmp = self.dir.join(format!(".trusted-{}", hex(&random32())));
+        let mut file = create_private(&tmp).with_context(|| format!("cannot create {}", tmp.display()))?;
+        let result = file.write_all(text.as_bytes());
+        drop(file);
+        if let Err(err) = result.and_then(|_| std::fs::rename(&tmp, &path)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err).with_context(|| format!("cannot write {}", path.display()));
+        }
+        *t = next;
+        Ok(())
     }
 
     /// Runs the handshake after the client's SEC_HELLO; returns the ciphers and the device name.
@@ -369,6 +411,10 @@ impl Security {
     }
 
     fn ask(&self, peer: &str, code: u64) -> bool {
+        let Ok(_guard) = PAIRING.try_lock() else {
+            eprintln!("another pairing request is waiting for an answer");
+            return false;
+        };
         eprintln!("pairing request from '{peer}' — code {:03} {:03}; check that the iPad shows the same code", code / 1000, code % 1000);
         if self.auto_pair {
             return true;
@@ -392,6 +438,112 @@ impl Security {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("ipd-test-{}", hex(&random32())));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn load(&self) -> Result<Security> {
+            Security::load_from(self.0.clone(), Some("host".into()), false)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn busy_pairing_rejects_another_request() {
+        let dir = TestDir::new();
+        let mut host = dir.load().unwrap();
+        host.auto_pair = true;
+        let guard = PAIRING.lock().unwrap();
+        let accepted = host.ask("iPad", 123456);
+        drop(guard);
+        assert!(!accepted);
+        assert!(host.ask("iPad", 123456));
+    }
+
+    #[test]
+    fn unhex_requires_ascii_hex() {
+        assert_eq!(unhex(&"aF".repeat(32)), Some([0xaf; 32]));
+        assert_eq!(unhex("ab"), None);
+        assert_eq!(unhex(&format!("aé{}", "0".repeat(61))), None);
+        assert_eq!(unhex(&"+a".repeat(32)), None);
+    }
+
+    #[cfg(unix)]
+    fn check_private(path: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn identity_is_private_and_reused() {
+        let dir = TestDir::new();
+        let key = dir.load().unwrap().sk;
+        let path = dir.0.join("identity");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), hex(&key));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            check_private(&path);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert_eq!(dir.load().unwrap().sk, key);
+        #[cfg(unix)]
+        check_private(&path);
+    }
+
+    /// an identity edited by hand may end with a newline: still the same key
+    #[test]
+    fn identity_with_a_trailing_newline_still_loads() {
+        let dir = TestDir::new();
+        std::fs::write(dir.0.join("identity"), format!("{}\n", "ab".repeat(32))).unwrap();
+        assert_eq!(dir.load().unwrap().sk, [0xab; 32]);
+    }
+
+    #[test]
+    fn invalid_identity_is_preserved() {
+        let dir = TestDir::new();
+        let path = dir.0.join("identity");
+        for bytes in [b"broken".as_slice(), &[0xff]] {
+            std::fs::write(&path, bytes).unwrap();
+            let err = dir.load().err().expect("invalid identity accepted");
+            assert!(err.to_string().contains(&path.display().to_string()));
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn trust_survives_reload() {
+        let dir = TestDir::new();
+        let key = [42; 32];
+        dir.load().unwrap().trust(key, "iPad").unwrap();
+        let path = dir.0.join("trusted");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{} iPad\n", hex(&key)));
+        #[cfg(unix)]
+        check_private(&path);
+        assert_eq!(dir.load().unwrap().trusted_name(&key).as_deref(), Some("iPad"));
+    }
+
+    #[test]
+    fn failed_trust_does_not_authorize_device() {
+        let dir = TestDir::new();
+        let host = dir.load().unwrap();
+        std::fs::create_dir(dir.0.join("trusted")).unwrap();
+        let key = [42; 32];
+        assert!(host.trust(key, "iPad").is_err());
+        assert_eq!(host.trusted_name(&key), None);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
 
     /// client/tests/test_input.c seals the same body with ipd_seal_datagram and expects these bytes
     #[test]
