@@ -76,18 +76,24 @@ impl Sink {
     }
     #[allow(dead_code)]
     pub fn push_frame(&self, ev: Event) {
+        self.push_frame_with(|| ev);
+    }
+    pub fn push_frame_with(&self, make_event: impl FnOnce() -> Event) {
         let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = guard.as_ref() {
-            if tx.try_send(ev).is_err() {
+            if tx.try_send(make_event()).is_err() {
                 self.overflow.store(true, Ordering::SeqCst);
             }
         }
     }
     #[allow(dead_code)]
     pub fn push_config(&self, ev: Event) {
+        self.push_config_with(|| ev);
+    }
+    pub fn push_config_with(&self, make_event: impl FnOnce() -> Event) {
         let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(tx) = tx {
-            let _ = tx.send(ev);
+            let _ = tx.send(make_event());
         }
     }
 }
@@ -235,3 +241,23 @@ pub use linux::{advertise, ask_pairing, create_display, is_app_bundle, now_us, r
 mod unsupported;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub use unsupported::{advertise, ask_pairing, create_display, is_app_bundle, now_us, run_app, run_main_loop, set_status, start_app_mode, start_audio};
+
+#[cfg(test)]
+mod sink_tests {
+    use super::*;
+
+    #[test]
+    fn builds_events_only_while_attached() {
+        let sink = Sink::new();
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        sink.attach(tx);
+        sink.push_config_with(|| Event::Config { sps: vec![1], pps: vec![2] });
+        sink.push_frame_with(|| Event::Frame { data: vec![3], capture_us: 4, keyframe: true, ltr: None, recovery: false });
+        assert!(matches!(rx.try_recv(), Ok(Event::Config { .. })));
+        assert!(matches!(rx.try_recv(), Ok(Event::Frame { .. })));
+
+        sink.detach();
+        sink.push_frame_with(|| panic!("built detached frame"));
+        sink.push_config_with(|| panic!("built detached config"));
+    }
+}

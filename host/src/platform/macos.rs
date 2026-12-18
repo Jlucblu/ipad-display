@@ -82,7 +82,6 @@ pub fn run_app() -> ! {
     std::process::exit(0)
 }
 
-/// Menu-bar status: Connected(device, link), Waiting or Error(message). No-op outside app mode.
 pub fn watch_power() {
     unsafe { ipd_mac_watch_power() }
 }
@@ -99,6 +98,7 @@ pub fn lid_closed() -> bool {
     unsafe { ipd_mac_lid_closed() != 0 }
 }
 
+/// Menu-bar status: Connected(device, link), Waiting or Error(message). No-op outside app mode.
 pub fn set_status(s: super::Status) {
     if !super::gui() {
         return;
@@ -131,8 +131,11 @@ pub fn run_main_loop() -> ! {
     }
 }
 
-fn cstr(buf: &[c_char]) -> String {
-    unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned()
+fn from_c(p: *const c_char) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
 }
 
 struct MacDisplay {
@@ -145,9 +148,9 @@ pub fn create_display(o: &DisplayOptions) -> Result<Box<dyn Display>> {
     let mut info = [0 as c_char; 512];
     let id = unsafe { ipd_mac_display_create(o.width, o.height, o.hidpi as i32, o.refresh, info.as_mut_ptr(), info.len()) };
     if id == 0 {
-        bail!("failed to create the virtual display: {}", cstr(&info));
+        bail!("failed to create the virtual display: {}", from_c(info.as_ptr()));
     }
-    Ok(Box::new(MacDisplay { id, info: cstr(&info) }))
+    Ok(Box::new(MacDisplay { id, info: from_c(info.as_ptr()) }))
 }
 
 impl Drop for MacDisplay {
@@ -165,7 +168,7 @@ impl Display for MacDisplay {
         };
         if h.is_null() {
             unsafe { drop(Arc::from_raw(ctx as *const Sink)) };
-            bail!("failed to start capture: {}", cstr(&err));
+            bail!("failed to start capture: {}", from_c(err.as_ptr()));
         }
         Ok(Box::new(MacStream { handle: h, ctx, display: self.id }))
     }
@@ -242,14 +245,21 @@ impl Drop for MacStream {
 
 extern "C" fn on_config(ctx: *mut c_void, sps: *const u8, sps_len: usize, pps: *const u8, pps_len: usize) {
     let sink = unsafe { &*(ctx as *const Sink) };
-    let (sps, pps) = unsafe { (std::slice::from_raw_parts(sps, sps_len).to_vec(), std::slice::from_raw_parts(pps, pps_len).to_vec()) };
-    sink.push_config(Event::Config { sps, pps });
+    sink.push_config_with(|| Event::Config {
+        sps: unsafe { std::slice::from_raw_parts(sps, sps_len) }.to_vec(),
+        pps: unsafe { std::slice::from_raw_parts(pps, pps_len) }.to_vec(),
+    });
 }
 
 extern "C" fn on_frame(ctx: *mut c_void, data: *const u8, len: usize, capture_us: u64, key: i32, ltr: i64, recovery: i32) {
     let sink = unsafe { &*(ctx as *const Sink) };
-    let data = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
-    sink.push_frame(Event::Frame { data, capture_us, keyframe: key != 0, ltr: (ltr >= 0).then_some(ltr), recovery: recovery != 0 });
+    sink.push_frame_with(|| Event::Frame {
+        data: unsafe { std::slice::from_raw_parts(data, len) }.to_vec(),
+        capture_us,
+        keyframe: key != 0,
+        ltr: (ltr >= 0).then_some(ltr),
+        recovery: recovery != 0,
+    });
 }
 
 // ---------- system audio ----------
@@ -269,7 +279,7 @@ pub fn start_audio(muted: bool, tx: SyncSender<AudioPacket>) -> Result<Box<dyn A
     let h = unsafe { ipd_mac_audio_start(muted as i32, on_audio, ctx, err.as_mut_ptr(), err.len()) };
     if h.is_null() {
         unsafe { drop(Box::from_raw(ctx as *mut SyncSender<AudioPacket>)) };
-        bail!("failed to start audio capture: {}", cstr(&err));
+        bail!("failed to start audio capture: {}", from_c(err.as_ptr()));
     }
     Ok(Box::new(MacAudio { handle: h, ctx }))
 }
@@ -292,9 +302,12 @@ impl Drop for MacAudio {
 /// Runs on the Core Audio IO thread: copy and hand off without blocking.
 extern "C" fn on_audio(ctx: *mut c_void, pcm: *const i16, frames: usize, rate: u32, channels: u32) {
     let tx = unsafe { &*(ctx as *const SyncSender<AudioPacket>) };
-    let samples = unsafe { std::slice::from_raw_parts(pcm, frames * channels as usize) };
-    let mut bytes = Vec::with_capacity(samples.len() * 2);
-    for s in samples {
+    let count = frames * channels as usize;
+    let mut bytes = Vec::with_capacity(count * 2);
+    #[cfg(target_endian = "little")]
+    bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(pcm.cast::<u8>(), count * 2) });
+    #[cfg(target_endian = "big")]
+    for s in unsafe { std::slice::from_raw_parts(pcm, count) } {
         bytes.extend_from_slice(&s.to_le_bytes());
     }
     let _ = tx.try_send(AudioPacket { pcm: bytes, rate, channels: channels as u8 });
@@ -362,13 +375,6 @@ fn mac_keycode(hid: u16) -> Option<u16> {
 
 // ---------- called from the menu (macos_app.m) ----------
 
-fn from_c(p: *const c_char) -> String {
-    if p.is_null() {
-        return String::new();
-    }
-    unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().into_owned()
-}
-
 /// "Show on iPad" was picked: connect to that iPad.
 #[no_mangle]
 pub extern "C" fn ipd_rust_knock(addr: *const c_char, port: u16, name: *const c_char) {
@@ -397,8 +403,11 @@ pub extern "C" fn ipd_rust_is_paired(id: *const c_char) -> i32 {
 /// This computer's Bonjour id into buf (NUL-terminated).
 #[no_mangle]
 pub extern "C" fn ipd_rust_my_id(buf: *mut c_char, len: usize) {
+    if len == 0 {
+        return;
+    }
     let id = crate::knock::my_id();
-    let n = id.len().min(len.saturating_sub(1));
+    let n = id.len().min(len - 1);
     unsafe {
         std::ptr::copy_nonoverlapping(id.as_ptr() as *const c_char, buf, n);
         *buf.add(n) = 0;
@@ -410,18 +419,40 @@ pub fn find_services(service_type: &str, wait: std::time::Duration) -> Vec<super
     let mut buf: Vec<FoundC> = (0..32).map(|_| FoundC { name: [0; 128], addr: [0; 64], port: 0, txt: [0; 512] }).collect();
     let ty = c(service_type);
     let n = unsafe { ipd_mac_find_services(ty.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, wait.as_millis() as i32) };
-    let text = |p: &[c_char]| unsafe { CStr::from_ptr(p.as_ptr()) }.to_string_lossy().into_owned();
     buf.iter()
         .take(n.max(0) as usize)
         .map(|f| super::Found {
-            name: text(&f.name),
-            addr: text(&f.addr),
+            name: from_c(f.name.as_ptr()),
+            addr: from_c(f.addr.as_ptr()),
             port: f.port,
-            txt: text(&f.txt)
+            txt: from_c(f.txt.as_ptr())
                 .lines()
                 .filter_map(|l| l.split_once('='))
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::sync_channel;
+
+    #[test]
+    fn zero_length_id_buffer_is_untouched() {
+        let mut sentinel: c_char = 42;
+        ipd_rust_my_id(&mut sentinel, 0);
+        assert_eq!(sentinel, 42);
+    }
+
+    #[test]
+    fn audio_is_interleaved_little_endian() {
+        let (mut tx, rx) = sync_channel::<AudioPacket>(1);
+        let pcm = [0x1234, -2, i16::MIN, i16::MAX];
+        on_audio(std::ptr::addr_of_mut!(tx).cast(), pcm.as_ptr(), 2, 48000, 2);
+        let packet = rx.try_recv().unwrap();
+        assert_eq!(packet.pcm, [0x34, 0x12, 0xfe, 0xff, 0, 0x80, 0xff, 0x7f]);
+        assert_eq!((packet.rate, packet.channels), (48000, 2));
+    }
 }

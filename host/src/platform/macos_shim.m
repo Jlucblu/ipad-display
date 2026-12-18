@@ -220,13 +220,13 @@ void ipd_mac_display_destroy(void) {
 }
 
 // ---------- capture + encoding ----------
-static atomic_int gInputSinceFrame;
+static atomic_int gInputSinceFrame; // pointer events since the last frame
 // Where the virtual display really is, refreshed from ScreenCaptureKit: CGDisplayBounds in a long-running
 // process can keep a stale arrangement (seen after closing and opening the lid), which sent touches to
 // the wrong screen.
 static pthread_mutex_t gFrameLock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t gFrameDisplay;
-static CGRect gFrame; // defined below with the input code: pointer events since the last frame
+static CGRect gFrame;
 @interface IPDStream : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     SCStream *_stream;
