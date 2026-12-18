@@ -151,8 +151,7 @@ fn run(args: Args) -> Result<()> {
     knock::set_security(sec);
     let hub = hub::Hub::new();
     let run_session = |c: Box<dyn Conn>, link: hub::Link| {
-        let secure = link == hub::Link::Net;
-        session::run(c, &make_display, &params, sec, secure, link, &hub, args.wifi_bitrate)
+        session::run(c, &make_display, &params, sec, link, &hub, args.wifi_bitrate)
     };
 
     if let Some(addr) = args.target.strip_prefix("tcp:") {
@@ -231,7 +230,7 @@ fn usb_watch(args: &Args, hub: &hub::Hub, run_session: &dyn Fn(Box<dyn Conn>, hu
                 let usb: Vec<_> = devs
                     .into_iter()
                     .filter(|d| d.connection_type == "USB")
-                    .filter(|d| args.udid.as_deref().map_or(true, |u| d.serial.eq_ignore_ascii_case(u)))
+                    .filter(|d| args.udid.as_deref().is_none_or(|u| d.serial.eq_ignore_ascii_case(u)))
                     .collect();
                 declined.retain(|id| usb.iter().any(|d| d.id == *id));
                 if hub.cable_recheck.swap(false, std::sync::atomic::Ordering::SeqCst) && !declined.is_empty() {
@@ -299,9 +298,9 @@ fn fit_level42(w: u32, h: u32, fps: u32) -> (u32, u32) {
     }
     let mut ew = w / 16 * 16;
     while ew >= 16 {
-        if (ew as u64 * h as u64) % w as u64 == 0 {
+        if (ew as u64 * h as u64).is_multiple_of(w as u64) {
             let eh = (ew as u64 * h as u64 / w as u64) as u32;
-            if eh % 16 == 0 && fits_level42(ew, eh, fps) {
+            if eh.is_multiple_of(16) && fits_level42(ew, eh, fps) {
                 return (ew, eh);
             }
         }

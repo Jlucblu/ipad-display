@@ -7,6 +7,12 @@ use crate::hub::{Hub, Link};
 use crate::secure::{Rx, Security, Tx};
 use crate::input::{Cmd, InputMerge};
 use crate::udp::{self, UdpTx};
+use anyhow::{bail, Result};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::Mutex;
+use std::time::Duration;
 
 /// The iPad answered "charge only" to this computer's USB connection, or declined a knock over Wi-Fi.
 #[derive(Debug)]
@@ -32,12 +38,6 @@ impl std::fmt::Display for Left {
 }
 
 impl std::error::Error for Left {}
-use anyhow::{bail, Result};
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::Mutex;
-use std::time::Duration;
 
 /// Frame queue between the encoder and the socket. Deliberately small: if the link falls behind,
 /// it is better to drop frames and request a keyframe than to accumulate latency.
@@ -227,7 +227,7 @@ impl SilenceGate {
 }
 
 /// Median of RTT samples in µs, as ms (the upper one of an even count); 0 without samples.
-fn median_ms(v: &mut Vec<u64>) -> f64 {
+fn median_ms(v: &mut [u64]) -> f64 {
     if v.is_empty() {
         return 0.0;
     }
@@ -426,7 +426,6 @@ pub fn run(
     make_display: &dyn Fn() -> Result<Box<dyn Display>>,
     base: &StreamParams,
     sec: &Security,
-    require_secure: bool,
     link: Link,
     hub: &Hub,
     wifi_kbps: u32,
@@ -469,20 +468,19 @@ pub fn run(
         device = name.clone();
         udp_key = Some(txc.udp_key());
         up_key = Some(rxc.udp_key());
-        // the iPad's Wi-Fi drops out for seconds at a time; ride that out instead of ending the session
-        reader.set_read_timeout_conn(Some(Duration::from_secs(15)))?;
         eprintln!("link: encrypted, device '{name}'");
         let mut rx = Rx { conn: reader, cipher: Some(rxc) };
         // the iPad may be showing another computer and ask its user first (up to 30 s)
         rx.conn.set_read_timeout_conn(Some(Duration::from_secs(60)))?;
         let (ty, payload) = rx.recv()?;
+        // the iPad's Wi-Fi drops out for seconds at a time; ride that out instead of ending the session
         rx.conn.set_read_timeout_conn(Some(Duration::from_secs(15)))?;
         if ty == c2h::BUSY {
             return Err(Declined.into());
         }
         (rx, Tx { conn: writer, cipher: Some(txc) }, ty, payload)
     } else {
-        if require_secure {
+        if link == Link::Net {
             bail!("the client did not start an encrypted session (update the iPad app)");
         }
         eprintln!("link: plain (USB)");
@@ -574,20 +572,29 @@ pub fn run(
         size: (params.width, params.height),
         ..Default::default()
     });
+    let session = Session {
+        writer: &writer,
+        stats: &stats,
+        alive: &alive,
+        media: &media,
+        audio: &audio,
+        stream,
+        link,
+    };
     let res = std::thread::scope(|sc| {
         let rd = sc.spawn(|| {
-            let r = reader_loop(&mut link_rx, stream, &stats, &audio, &writer, &media, &left, hello.recovery);
+            let r = reader_loop(&session, &mut link_rx, &left, hello.recovery);
             alive.store(false, Ordering::SeqCst);
             closer.lock().unwrap_or_else(|e| e.into_inner()).shutdown_conn();
             r
         });
         let au = sc.spawn(|| {
-            let r = audio_loop(arx, &writer, &alive, &udp, hello.opus, &stats);
+            let r = audio_loop(&session, arx, hello.opus);
             alive.store(false, Ordering::SeqCst);
             r
         });
-        let inp = sc.spawn(|| input_loop(&media, stream, &stats, &writer, &alive));
-        let res = writer_loop(&writer, rx, sink, stream, &stats, &alive, &params, hello.russian, &udp, link, wifi_kbps, &audio, &mut audio_seen);
+        let inp = sc.spawn(|| input_loop(&session));
+        let res = writer_loop(&session, rx, sink, &params, hello.russian, wifi_kbps, &mut audio_seen);
         alive.store(false, Ordering::SeqCst);
         writer.lock().unwrap().conn.shutdown_conn();
         let rres = rd.join().unwrap_or_else(|_| bail!("reader thread panicked"));
@@ -639,6 +646,16 @@ impl Drop for Ended<'_> {
     }
 }
 
+struct Session<'a> {
+    writer: &'a Mutex<Tx>,
+    stats: &'a Mutex<Stats>,
+    alive: &'a AtomicBool,
+    media: &'a Media<'a>,
+    audio: &'a Audio<'a>,
+    stream: &'a dyn Stream,
+    link: Link,
+}
+
 /// What a session needs to move media to UDP.
 struct Media<'a> {
     udp: &'a Mutex<Option<UdpTx>>,
@@ -654,7 +671,8 @@ struct Media<'a> {
 
 /// Datagrams from the client on the media socket: pointer moves, frame acknowledgements and NACKs. They
 /// ride UDP so that one lost packet does not hold up everything behind it, as it would on TCP.
-fn input_loop(media: &Media, stream: &dyn Stream, stats: &Mutex<Stats>, w: &Mutex<Tx>, alive: &AtomicBool) {
+fn input_loop(session: &Session) {
+    let Session { writer: w, media, stream, stats, alive, .. } = *session;
     let Some(key) = media.up_key else { return };
     let mut sock: Option<(u64, std::net::UdpSocket)> = None;
     let mut confirmed = false;
@@ -711,12 +729,12 @@ fn input_loop(media: &Media, stream: &dyn Stream, stats: &Mutex<Stats>, w: &Mute
                 }
             }
             crate::input::KIND_SHOWN => {
-                for id in p.chunks_exact(4) {
-                    frame_shown(stats, u32::from_be_bytes([id[0], id[1], id[2], id[3]]), None);
+                for &id in p.as_chunks::<4>().0 {
+                    frame_shown(stats, u32::from_be_bytes(id), None);
                 }
             }
             crate::input::KIND_SHOWN_AT => {
-                for c in p.chunks_exact(8) {
+                for c in p.as_chunks::<8>().0 {
                     let id = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
                     frame_shown(stats, id, Some(u32::from_be_bytes([c[4], c[5], c[6], c[7]])));
                 }
@@ -757,7 +775,7 @@ fn nack(media: &Media, p: &[u8]) -> std::io::Result<()> {
     let Some(list) = p.get(6..6 + 2 * n) else {
         return Ok(()); // cut short: an empty list would ask for the whole frame
     };
-    let idx: Vec<u16> = list.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    let idx: Vec<u16> = list.as_chunks::<2>().0.iter().copied().map(u16::from_be_bytes).collect();
     if let Some(u) = media.udp.lock().unwrap().as_mut() {
         u.resend(frame, &idx)?;
     }
@@ -765,7 +783,9 @@ fn nack(media: &Media, p: &[u8]) -> std::io::Result<()> {
 }
 
 /// Sends captured audio as it arrives; the format goes out first and whenever it changes.
-fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool, udp: &Mutex<Option<UdpTx>>, opus: bool, stats: &Mutex<Stats>) -> Result<()> {
+fn audio_loop(session: &Session, rx: Receiver<AudioPacket>, opus: bool) -> Result<()> {
+    let Session { writer: w, alive, stats, media, .. } = *session;
+    let udp = media.udp;
     let mut format = (0u32, 0u8);
     let mut enc: Option<crate::audio_codec::OpusEnc> = None; // None: PCM (an older client, or a rate Opus does not take)
     while alive.load(Ordering::SeqCst) {
@@ -806,20 +826,16 @@ fn audio_loop(rx: Receiver<AudioPacket>, w: &Mutex<Tx>, alive: &AtomicBool, udp:
 }
 
 fn writer_loop(
-    w: &Mutex<Tx>,
+    session: &Session,
     rx: Receiver<Event>,
     sink: &Sink,
-    stream: &dyn Stream,
-    stats: &Mutex<Stats>,
-    alive: &AtomicBool,
     p: &StreamParams,
     client_ru: bool,
-    udp: &Mutex<Option<UdpTx>>,
-    link: Link,
     wifi_kbps: u32,
-    audio: &Audio,
     audio_seen: &mut u64,
 ) -> Result<()> {
+    let Session { writer: w, stream, stats, alive, media, link, audio } = *session;
+    let udp = media.udp;
     let mut config: Option<(Vec<u8>, Vec<u8>)> = None; // latest SPS/PPS, prefixed to keyframes over UDP
     let mut udp_sock: Option<(u64, std::net::UdpSocket)> = None; // paced sending happens outside the lock
     let mut frame_id: u32 = 0;
@@ -901,8 +917,7 @@ fn writer_loop(
                 stream.set_bitrate(kbps);
             }
             eprintln!("{clock} {log}");
-            send(
-                    w, h2c::STATS, &[text.as_bytes()])?;
+            send(w, h2c::STATS, &[text.as_bytes()])?;
             next_report = now + 1_000_000;
         }
         let ev = match rx.recv_timeout(Duration::from_millis(20)) {
@@ -1015,16 +1030,8 @@ fn positional_mods(m: u8) -> u8 {
     out
 }
 
-fn reader_loop(
-    r: &mut Rx,
-    stream: &dyn Stream,
-    stats: &Mutex<Stats>,
-    audio: &Audio,
-    w: &Mutex<Tx>,
-    media: &Media,
-    left: &AtomicBool,
-    recovery_ok: bool,
-) -> Result<()> {
+fn reader_loop(session: &Session, r: &mut Rx, left: &AtomicBool, recovery_ok: bool) -> Result<()> {
+    let Session { writer: w, stream, stats, audio, media, .. } = *session;
     let mut typed = false;
     loop {
         let (ty, p) = r.recv()?;
@@ -1366,9 +1373,9 @@ mod tests {
 
     #[test]
     fn median_of_rtt_samples() {
-        assert_eq!(median_ms(&mut vec![]), 0.0);
-        assert_eq!(median_ms(&mut vec![5000, 400_000, 6000]), 6.0);
-        assert_eq!(median_ms(&mut vec![8000, 4000]), 8.0);
+        assert_eq!(median_ms(&mut []), 0.0);
+        assert_eq!(median_ms(&mut [5000, 400_000, 6000]), 6.0);
+        assert_eq!(median_ms(&mut [8000, 4000]), 8.0);
     }
 
     #[test]

@@ -67,7 +67,7 @@ impl InputMerge {
         let n = p[8] as usize;
         let presses = p.get(9..9 + 8 * n)?;
         // presses first: they carry their own position, and a late datagram may still bring one
-        for t in presses.chunks_exact(8) {
+        for t in presses.as_chunks::<8>().0 {
             let num = u16::from_be_bytes([t[0], t[1]]);
             let action = match t[2] {
                 1 => PointerAction::Down,

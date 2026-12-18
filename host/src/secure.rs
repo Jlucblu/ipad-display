@@ -54,7 +54,7 @@ fn blake2b(out: &mut [u8], msg: &[u8]) {
     unsafe { ffi::crypto_blake2b(out.as_mut_ptr(), out.len(), msg.as_ptr(), msg.len()) };
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

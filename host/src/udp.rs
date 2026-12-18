@@ -93,8 +93,8 @@ impl UdpTx {
         }
         let mut out = Vec::with_capacity(count + count / GROUP + 1);
         for (g, group) in payload.chunks(CHUNK * GROUP).enumerate() {
-            for i in g * GROUP..(g * GROUP + group.len().div_ceil(CHUNK)) {
-                let dg = self.seal(&bodies[i]);
+            for body in &bodies[g * GROUP..g * GROUP + group.len().div_ceil(CHUNK)] {
+                let dg = self.seal(body);
                 out.push(dg);
             }
             // every group, also of one chunk (then a copy: on a still screen most frames are one chunk)

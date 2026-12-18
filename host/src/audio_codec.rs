@@ -50,7 +50,7 @@ impl OpusEnc {
 
     /// Takes PCM as it arrives (s16 little-endian, interleaved); returns the packets now complete.
     pub fn push(&mut self, pcm_le: &[u8]) -> Vec<Vec<u8>> {
-        self.buf.extend(pcm_le.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
+        self.buf.extend(pcm_le.as_chunks::<2>().0.iter().copied().map(i16::from_le_bytes));
         let step = self.frame * self.channels;
         let mut out = Vec::new();
         let mut used = 0;
@@ -175,8 +175,8 @@ mod tests {
         }
         unsafe { opus_decoder_destroy(d) };
         // left channel, past the start-up; the codec delays the signal a little: best alignment within 10 ms
-        let input: Vec<f64> = pcm.chunks_exact(4).map(|b| i16::from_le_bytes([b[0], b[1]]) as f64).collect();
-        let output: Vec<f64> = out.chunks_exact(2).map(|s| s[0] as f64).collect();
+        let input: Vec<f64> = pcm.as_chunks::<4>().0.iter().map(|b| i16::from_le_bytes([b[0], b[1]]) as f64).collect();
+        let output: Vec<f64> = out.as_chunks::<2>().0.iter().map(|s| s[0] as f64).collect();
         let best = (0..480)
             .map(|lag| {
                 let (a, b) = (&input[2400..20000], &output[2400 + lag..20000 + lag]);

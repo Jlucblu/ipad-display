@@ -135,7 +135,7 @@ pub fn session_ended(peer: Option<[u8; 32]>, device: &str, link: Link, left: boo
         (Link::Net, false, Some(k)) => {
             eprintln!("safety net: will bring '{device}' back if it does not return by itself");
             Some(Lost {
-                id: k[..8].iter().map(|b| format!("{b:02x}")).collect(),
+                id: crate::secure::hex(&k[..8]),
                 name: device.to_string(),
                 since: Instant::now(),
                 free_since: None,
