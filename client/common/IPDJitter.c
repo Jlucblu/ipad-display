@@ -17,6 +17,7 @@ IPDJitter *ipd_jitter_new(uint32_t rate, uint32_t channels) {
     j->buf = calloc(j->cap, sizeof(int16_t));
     if (!j->buf) { free(j); return NULL; }
     j->targetMin = j->target = (uint64_t)(rate * kTargetMinSec) * channels;
+    atomic_init(&j->statsTarget, j->target);
     j->targetMax = (uint64_t)(rate * kTargetMaxSec) * channels;
     j->step = (uint64_t)(rate * kTargetStepSec) * channels;
     j->catchUp = (uint64_t)(rate * kCatchUpSec) * channels;
@@ -36,7 +37,11 @@ bool ipd_jitter_write(IPDJitter *j, const int16_t *src, uint64_t n) {
     uint64_t w = atomic_load_explicit(&j->w, memory_order_relaxed);
     uint64_t r = atomic_load_explicit(&j->r, memory_order_acquire);
     if (n > j->cap - (w - r)) return false;
-    for (uint64_t i = 0; i < n; i++) j->buf[(w + i) % j->cap] = src[i];
+    size_t index = w % j->cap;
+    size_t first = j->cap - index;
+    if (first > n) first = n;
+    if (first) memcpy(j->buf + index, src, first * sizeof(*src));
+    if (n > first) memcpy(j->buf, src + first, (n - first) * sizeof(*src));
     atomic_store_explicit(&j->w, w + n, memory_order_release);
     return true;
 }
@@ -69,20 +74,35 @@ void ipd_jitter_read(IPDJitter *j, int16_t *out, uint32_t frames) {
     uint32_t inc = j->fast ? kFastStep : 65536;
     uint64_t avail = fill / ch; // frames
     uint64_t pos = j->pos;      // 16.16, frames from r
+    size_t index = r % j->cap;
     uint32_t i = 0;
-    for (; i < frames; i++) {
-        uint64_t k = pos >> 16;
-        uint32_t f = (uint32_t)(pos & 0xffff);
-        if (k + (f ? 1 : 0) >= avail) break;
-        if (!f) {
-            for (uint32_t c = 0; c < ch; c++) out[i * ch + c] = j->buf[(r + k * ch + c) % j->cap];
-        } else {
+    // A fractional position can persist after the speed-up ends.
+    if (!j->fast && !pos) {
+        i = avail < frames ? (uint32_t)avail : frames;
+        size_t count = (size_t)i * ch;
+        size_t first = j->cap - index;
+        if (first > count) first = count;
+        if (first) memcpy(out, j->buf + index, first * sizeof(*out));
+        if (count > first) memcpy(out + first, j->buf, (count - first) * sizeof(*out));
+        pos = (uint64_t)i << 16;
+    } else {
+        size_t cap = j->cap;
+        for (; i < frames; i++) {
+            uint64_t k = pos >> 16;
+            uint32_t f = (uint32_t)(pos & 0xffff);
+            if (k + (f ? 1 : 0) >= avail) break;
+            size_t next = index + ch;
+            if (next >= cap) next -= cap;
             for (uint32_t c = 0; c < ch; c++) {
-                int32_t x = j->buf[(r + k * ch + c) % j->cap], y = j->buf[(r + (k + 1) * ch + c) % j->cap];
-                out[i * ch + c] = (int16_t)(x + (((y - x) * (int32_t)f) >> 16));
+                int32_t x = j->buf[index];
+                int32_t y = f ? j->buf[next] : x;
+                out[i * ch + c] = (int16_t)(x + (((y - x) * (int64_t)f) >> 16));
+                if (++index == cap) index = 0;
+                if (++next == cap) next = 0;
             }
+            pos += inc;
+            if ((pos >> 16) == k + 2) index = next; // advanced an extra frame
         }
-        pos += inc;
     }
     uint64_t used = (pos >> 16) * ch;
     if (used > fill) used = fill;
@@ -95,11 +115,17 @@ void ipd_jitter_read(IPDJitter *j, int16_t *out, uint32_t frames) {
         j->fast = false;
         j->priming = true; // underrun: wait for the buffer to refill, and keep a bigger cushion
         atomic_fetch_add_explicit(&j->underruns, 1, memory_order_relaxed);
-        if (j->target + j->step <= j->targetMax) j->target += j->step;
+        if (j->target + j->step <= j->targetMax) {
+            j->target += j->step;
+            atomic_store_explicit(&j->statsTarget, j->target, memory_order_relaxed);
+        }
         j->calm = 0;
     } else if ((j->calm += need) >= j->calmLimit) {
         j->calm = 0;
-        if (j->target >= j->targetMin + j->step) j->target -= j->step;
+        if (j->target >= j->targetMin + j->step) {
+            j->target -= j->step;
+            atomic_store_explicit(&j->statsTarget, j->target, memory_order_relaxed);
+        }
     }
     atomic_store_explicit(&j->r, r + used, memory_order_release);
 }
@@ -113,6 +139,6 @@ IPDJitterStats ipd_jitter_take_stats(IPDJitter *j, uint32_t rate) {
     };
     s.skippedMs = atomic_exchange(&j->skipped, 0) / perMs;
     s.caughtMs = atomic_exchange(&j->caught, 0) / perMs;
-    s.targetMs = j->target / perMs;
+    s.targetMs = atomic_load_explicit(&j->statsTarget, memory_order_relaxed) / perMs;
     return s;
 }

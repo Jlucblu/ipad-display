@@ -21,6 +21,7 @@ typedef struct {
     uint32_t pos; // fractional read position between buf[r] and the next frame, 16.16
     // diagnostics, taken by ipd_jitter_take_stats
     _Atomic uint32_t underruns, skips, speedups;
+    _Atomic uint64_t statsTarget;
     _Atomic uint64_t skipped, caught; // samples thrown away / saved by playing faster
 } IPDJitter;
 

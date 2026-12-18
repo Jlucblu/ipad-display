@@ -144,7 +144,31 @@ static void tone(void) {
     ipd_jitter_free(j);
 }
 
+// Opposite full-scale transitions in both channels exercise both signs of the product.
+static void extremes(void) {
+    IPDJitter *j = ipd_jitter_new(RATE, CH);
+    int16_t buf[60 * MS];
+    for (int i = 0; i < 60 * MS / CH; i++) {
+        buf[i * CH] = i & 1 ? INT16_MAX : INT16_MIN;
+        buf[i * CH + 1] = i & 1 ? INT16_MIN : INT16_MAX;
+    }
+    CHECK(ipd_jitter_write(j, buf, 60 * MS), "extremes: write refused");
+    render(j);
+    CHECK(ipd_jitter_take_stats(j, RATE).speedups == 1, "extremes: no speed-up");
+    for (int i = 0; i < BLOCK; i++) {
+        uint32_t pos = i * 66847u;
+        int64_t f = pos & 0xffff;
+        for (int c = 0; c < CH; c++) {
+            int k = (pos >> 16) * CH + c;
+            int expected = (int)((buf[k] * (65536 - f) + buf[k + CH] * f) >> 16);
+            CHECK(out[i * CH + c] == expected, "extremes: frame %d channel %d", i, c);
+        }
+    }
+    ipd_jitter_free(j);
+}
+
 int main(void) {
+    extremes();
     steady(); burst(); huge(); underrun(); tone();
     printf(failures ? "jitter: %d FAILED\n" : "jitter: all passed\n", failures);
     return failures != 0;
