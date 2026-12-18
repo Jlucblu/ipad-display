@@ -235,7 +235,6 @@ static CGRect gFrame; // defined below with the input code: pointer events since
     ipd_config_cb _cfgcb;
     ipd_frame_cb _framecb;
     void *_ctx;
-    NSData *_lastSps, *_lastPps;
     atomic_bool _forceKey;
     atomic_bool _forceRefresh;     // a frame was lost: next frame refers to an acknowledged LTR
     BOOL _ltr;                     // the encoder makes long-term references
@@ -246,6 +245,11 @@ static CGRect gFrame; // defined below with the input code: pointer events since
     int _refreshes;
     uint32_t _displayID;           // for restarting capture
     SCStreamConfiguration *_cfg;
+    // _q only: one restart at a time (the watchdog and didStopWithError both start one); a newer one
+    // makes the steps of an older one stop
+    BOOL _restarting;
+    uint64_t _restartGen;
+    atomic_bool _dead;             // capture could not be started again: the pipeline is not reused
     // diagnostics (capture queue only), reported when frames stop
     uint32_t _cbComplete, _cbIdle, _cbOther, _lastOtherStatus;
     atomic_int _encInFlight;
@@ -281,10 +285,7 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
         int nalHdr;
         if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, 0, &sps, &spsLen, &count, &nalHdr) == noErr &&
             CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, 1, &pps, &ppsLen, NULL, NULL) == noErr) {
-            NSData *ns = [NSData dataWithBytes:sps length:spsLen], *np = [NSData dataWithBytes:pps length:ppsLen];
             // with every keyframe: a client that joined a running pipeline needs them too
-            s->_lastSps = ns;
-            s->_lastPps = np;
             s->_cfgcb(s->_ctx, sps, spsLen, pps, ppsLen);
         }
     }
@@ -393,9 +394,7 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
         _lastRestartUs = t;
         fprintf(stderr, "capture: input but no frames for 2 s (idle %u, other %u) — restarting capture\n", _cbIdle, _cbOther);
         atomic_store(&gInputSinceFrame, 0);
-        SCStream *old = _stream;
-        [old stopCaptureWithCompletionHandler:^(NSError *e) {}];
-        [self restartCapture:10];
+        [self beginRestart];
     }
     if (!_lastPb) return;
     uint64_t now = ipd_mac_now_us(), idle = now - _lastFrameUs;
@@ -411,42 +410,82 @@ static void encoderOutput(void *refcon, void *srcRefcon, OSStatus st, VTEncodeIn
     fprintf(stderr, "ScreenCaptureKit stopped the stream: %s\n", error.localizedDescription.UTF8String);
     if (atomic_load(&_stopped)) return;
     // e.g. the display was briefly reconfigured: capture it again, the encoder keeps running
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), _q, ^{ [self restartCapture:10]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), _q, ^{
+        if (stream == self->_stream) [self beginRestart]; // not for one a restart already replaced
+    });
 }
 
-- (void)restartCapture:(int)attempts {
-    if (atomic_load(&_stopped)) return;
+// On _q. Stops the current capture and starts a new one, unless a restart is already under way.
+- (void)beginRestart {
+    if (_restarting || atomic_load(&_stopped)) return;
+    _restarting = YES;
+    uint64_t gen = ++_restartGen;
+    SCStream *old = _stream;
+    _stream = nil;
+    [old stopCaptureWithCompletionHandler:^(NSError *e) {}];
+    [self restartCapture:10 failures:0 gen:gen];
+}
+
+// While the Mac's screens sleep (idle dimming, lock) ScreenCaptureKit does not list the virtual display:
+// keep waiting for it — quickly at first, then once a second — instead of giving up and leaving a frozen
+// picture after the screens wake. A capture that will not start is tried again once a second; after
+// kRestartFailures of those the stream counts as dead and the next session builds a new pipeline.
+static const int kRestartFailures = 30;
+
+- (void)restartCapture:(int)attempts failures:(int)failures gen:(uint64_t)gen {
     [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *c, NSError *e) {
         SCDisplay *target = nil;
         for (SCDisplay *d in c.displays) if (d.displayID == self->_displayID) target = d;
         dispatch_async(self->_q, ^{
-            if (atomic_load(&self->_stopped)) return;
+            if (atomic_load(&self->_stopped) || gen != self->_restartGen) return;
             if (!target) {
-                // While the Mac's screens sleep (idle dimming, lock) ScreenCaptureKit does not list the
-                // virtual display. Keep waiting for it — quickly at first, then once a second — instead
-                // of giving up and leaving a frozen picture after the screens wake.
                 if (attempts == 1) fprintf(stderr, "capture: the virtual display is gone (screens asleep?) — waiting for it\n");
                 int64_t delay = attempts > 1 ? 300 : 1000;
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), self->_q, ^{ [self restartCapture:attempts > 1 ? attempts - 1 : 1]; });
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC), self->_q, ^{
+                    [self restartCapture:attempts > 1 ? attempts - 1 : 1 failures:failures gen:gen];
+                });
                 return;
             }
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
             SCStream *st = [[SCStream alloc] initWithFilter:filter configuration:self->_cfg delegate:self];
             NSError *addErr = nil;
             if (![st addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self->_q error:&addErr]) {
-                fprintf(stderr, "capture restart: %s\n", addErr.localizedDescription.UTF8String);
+                [self restartFailed:addErr.localizedDescription attempts:attempts failures:failures gen:gen];
                 return;
             }
             self->_stream = st;
             [st startCaptureWithCompletionHandler:^(NSError *e3) {
-                if (e3) fprintf(stderr, "capture restart: %s\n", e3.localizedDescription.UTF8String);
-                else {
+                dispatch_async(self->_q, ^{
+                    if (gen != self->_restartGen) return;
+                    if (atomic_load(&self->_stopped)) { // stopped meanwhile: ipd_mac_stream_stop saw no stream
+                        [st stopCaptureWithCompletionHandler:^(NSError *x) {}];
+                        return;
+                    }
+                    if (e3) {
+                        if (self->_stream == st) self->_stream = nil;
+                        [self restartFailed:e3.localizedDescription attempts:attempts failures:failures gen:gen];
+                        return;
+                    }
                     fprintf(stderr, "capture restarted\n");
+                    self->_restarting = NO;
                     atomic_store(&self->_forceKey, true); // the client needs a fresh keyframe
-                }
+                });
             }];
         });
     }];
+}
+
+- (void)restartFailed:(NSString *)why attempts:(int)attempts failures:(int)failures gen:(uint64_t)gen {
+    fprintf(stderr, "capture restart: %s\n", why.UTF8String);
+    if (failures + 1 >= kRestartFailures) {
+        fprintf(stderr, "capture: could not be restarted, giving up\n");
+        atomic_store(&_dead, true);
+        _restarting = NO;
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), _q, ^{
+        [self restartCapture:attempts failures:failures + 1 gen:gen];
+    });
 }
 @end
 
@@ -582,13 +621,21 @@ void ipd_mac_stream_ack_ltr(void *h, int64_t token) {
     }
 }
 
+int ipd_mac_stream_alive(void *h) {
+    IPDStream *s = (__bridge IPDStream *)h;
+    return !atomic_load(&s->_dead);
+}
+
 void ipd_mac_stream_stop(void *h) {
     @autoreleasepool {
         IPDStream *s = CFBridgingRelease(h);
         atomic_store(&s->_stopped, true);
         dispatch_source_cancel(s->_timer);
+        __block SCStream *stream = nil;
+        dispatch_sync(s->_q, ^{ stream = s->_stream; s->_stream = nil; }); // _stream belongs to _q (restarts)
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        [s->_stream stopCaptureWithCompletionHandler:^(NSError *e) { dispatch_semaphore_signal(sem); }];
+        if (stream) [stream stopCaptureWithCompletionHandler:^(NSError *e) { dispatch_semaphore_signal(sem); }];
+        else dispatch_semaphore_signal(sem);
         dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
         dispatch_sync(s->_q, ^{}); // wait for capture handlers to finish
         VTCompressionSessionCompleteFrames(s->_enc, kCMTimeInvalid);

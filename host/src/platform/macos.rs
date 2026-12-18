@@ -37,6 +37,7 @@ extern "C" {
     fn ipd_mac_stream_ack_ltr(h: *mut c_void, token: i64);
     fn ipd_mac_stream_set_bitrate(h: *mut c_void, kbps: u32);
     fn ipd_mac_stream_stop(h: *mut c_void);
+    fn ipd_mac_stream_alive(h: *mut c_void) -> i32;
     fn ipd_mac_pointer(display: u32, action: i32, button: i32, x: f64, y: f64);
     fn ipd_mac_scroll(display: u32, dx: f64, dy: f64);
     fn ipd_mac_release_buttons();
@@ -184,6 +185,9 @@ unsafe impl Send for MacStream {}
 unsafe impl Sync for MacStream {}
 
 impl Stream for MacStream {
+    fn alive(&self) -> bool {
+        unsafe { ipd_mac_stream_alive(self.handle) != 0 }
+    }
     fn request_keyframe(&self) {
         unsafe { ipd_mac_stream_request_keyframe(self.handle) }
     }
