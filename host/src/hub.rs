@@ -20,6 +20,10 @@ const DISPLAY_LINGER: Duration = Duration::from_secs(10);
 /// display configuration was still being restored. 2026-12-12 16:48 looks like the same crash.
 const DISPLAY_COOLDOWN: Duration = Duration::from_secs(3);
 
+/// How long a claim waits for the session it replaces to clean up; longer means that session is not
+/// ending (or another claimer got the display first), and this one is told busy instead of hanging.
+const CLAIM_WAIT: Duration = Duration::from_secs(10);
+
 /// Display + capture + encoder. Field order is drop order: capture stops before the display goes.
 pub struct Pipeline {
     pub stream: Box<dyn Stream>,
@@ -51,6 +55,30 @@ pub struct Hub {
     pub cable_recheck: AtomicBool,
     /// when the last virtual display was removed
     removed_at: Mutex<Option<Instant>>,
+    claim_wait: Duration,
+}
+
+/// A session's pipeline: back to the hub when dropped, however the session ends (an early error too),
+/// so the display is kept for a reconnect and its removal is timed (DISPLAY_COOLDOWN).
+pub struct Lease<'a> {
+    hub: &'a Hub,
+    pipe: Option<Pipeline>,
+}
+
+impl std::ops::Deref for Lease<'_> {
+    type Target = Pipeline;
+    fn deref(&self) -> &Pipeline {
+        self.pipe.as_ref().expect("a lease holds its pipeline until dropped")
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        if let Some(p) = self.pipe.take() {
+            p.stream.release_input(); // the client may have dropped mid-drag
+            self.hub.return_pipeline(p);
+        }
+    }
 }
 
 /// Held for the lifetime of a session; dropping it frees the display for the next one.
@@ -68,7 +96,23 @@ impl Drop for Holding<'_> {
 
 impl Hub {
     pub fn new() -> Self {
-        Hub { display: Mutex::new(()), active: Mutex::new(None), spare: Mutex::new(None), cable_recheck: AtomicBool::new(false), removed_at: Mutex::new(None) }
+        Hub {
+            display: Mutex::new(()),
+            active: Mutex::new(None),
+            spare: Mutex::new(None),
+            cable_recheck: AtomicBool::new(false),
+            removed_at: Mutex::new(None),
+            claim_wait: CLAIM_WAIT,
+        }
+    }
+
+    fn mark_removed(&self) {
+        *self.removed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// Lends a pipeline to a session; see Lease.
+    pub fn lend(&self, p: Pipeline) -> Lease<'_> {
+        Lease { hub: self, pipe: Some(p) }
     }
 
     /// The kept pipeline if its parameters match, otherwise a new one (reusing the display if any).
@@ -76,7 +120,7 @@ impl Hub {
         let mut spare = self.spare.lock().unwrap_or_else(|e| e.into_inner()).take();
         if spare.as_ref().is_some_and(|(p, _)| !p.stream.alive()) {
             spare = None; // its display is gone too (e.g. the screen was locked): start over
-            *self.removed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            self.mark_removed();
             eprintln!("the kept capture pipeline is dead: creating a new display");
         }
         let display = match spare {
@@ -104,7 +148,14 @@ impl Hub {
         };
         let t = Instant::now();
         let sink = Arc::new(Sink::new());
-        let stream = display.start_stream(params, sink.clone())?;
+        let stream = match display.start_stream(params, sink.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                drop(display);
+                self.mark_removed(); // the next display waits DISPLAY_COOLDOWN, as after any removal
+                return Err(e);
+            }
+        };
         eprintln!("capture started ({} ms)", t.elapsed().as_millis());
         Ok(Pipeline { stream, sink, display, params: *params })
     }
@@ -129,7 +180,7 @@ impl Hub {
         }
         if (due && !lid) || !p.stream.alive() {
             *spare = None; // stops capture, removes the display; windows move back to the other screens
-            *self.removed_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            self.mark_removed();
             eprintln!("virtual display removed");
         }
     }
@@ -164,11 +215,118 @@ impl Hub {
                 }
             }
         }
-        let guard = self.display.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.wait_for_display()?;
         *self.active.lock().unwrap_or_else(|e| e.into_inner()) = Some(Active { link, peer, cancel });
         if link == Link::Net {
             self.cable_recheck.store(true, Ordering::SeqCst);
         }
         Ok(Holding { hub: self, _display: guard })
+    }
+
+    fn wait_for_display(&self) -> Result<MutexGuard<'_, ()>> {
+        let until = Instant::now() + self.claim_wait;
+        loop {
+            match self.display.try_lock() {
+                Ok(g) => return Ok(g),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                Err(std::sync::TryLockError::WouldBlock) => bail!("busy: the running session did not end"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{MouseButton, PointerAction};
+    use std::io::{self, Read, Write};
+
+    struct FakeConn;
+    impl Read for FakeConn {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+    }
+    impl Write for FakeConn {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Conn for FakeConn {
+        fn try_clone_conn(&self) -> io::Result<Box<dyn Conn>> {
+            Ok(Box::new(FakeConn))
+        }
+        fn shutdown_conn(&self) {}
+        fn set_read_timeout_conn(&self, _: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct FakeStream;
+    impl Stream for FakeStream {
+        fn request_keyframe(&self) {}
+        fn set_bitrate(&self, _: u32) {}
+        fn pointer(&self, _: PointerAction, _: MouseButton, _: f64, _: f64) {}
+        fn scroll(&self, _: f64, _: f64) {}
+        fn key_text(&self, _: &str) {}
+        fn key(&self, _: u16, _: u8) {}
+    }
+
+    struct FakeDisplay {
+        fails: bool,
+    }
+    impl Display for FakeDisplay {
+        fn start_stream(&self, _: &StreamParams, _: Arc<Sink>) -> Result<Box<dyn Stream>> {
+            if self.fails {
+                bail!("capture refused");
+            }
+            Ok(Box::new(FakeStream))
+        }
+        fn describe(&self) -> String {
+            "fake".into()
+        }
+    }
+
+    const P: StreamParams = StreamParams { width: 1280, height: 960, fps: 60, bitrate_kbps: 8000 };
+
+    fn removed(hub: &Hub) -> bool {
+        hub.removed_at.lock().unwrap().is_some()
+    }
+
+    /// the display a failed capture start drops counts as removed: the next one waits DISPLAY_COOLDOWN
+    #[test]
+    fn a_display_dropped_after_a_failed_capture_start_counts_as_removed() {
+        let hub = Hub::new();
+        assert!(hub.take_pipeline(&P, &|| Ok(Box::new(FakeDisplay { fails: true }))).is_err());
+        assert!(removed(&hub));
+    }
+
+    /// a session that ends early (an error between taking the pipeline and the end) still returns it
+    #[test]
+    fn a_lent_pipeline_comes_back_when_the_lease_drops() {
+        let hub = Hub::new();
+        let p = hub.take_pipeline(&P, &|| Ok(Box::new(FakeDisplay { fails: false }))).unwrap();
+        drop(hub.lend(p));
+        assert!(hub.spare.lock().unwrap().is_some());
+        assert!(!removed(&hub));
+    }
+
+    /// a claimer that cannot get the display soon (the session it replaced does not end, or another
+    /// claimer got there first) is told busy instead of hanging until that session ends
+    #[test]
+    fn a_claim_gives_up_when_the_display_stays_taken() {
+        let mut hub = Hub::new();
+        hub.claim_wait = Duration::from_millis(100);
+        let peer = Some([1u8; 32]);
+        let _first = hub.claim(Link::Net, peer, Box::new(FakeConn)).unwrap();
+        let t = Instant::now();
+        // the same device again: its old session is asked to end, but this one never does
+        assert!(hub.claim(Link::Net, peer, Box::new(FakeConn)).is_err());
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert!(hub.busy()); // the first session is still the active one
     }
 }

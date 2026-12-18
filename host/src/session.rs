@@ -520,11 +520,13 @@ pub fn run(
     };
     eprintln!("session ready to stream after {} ms (handshake + HELLO)", t0.elapsed().as_millis());
     crate::knock::session_started();
+    let left = AtomicBool::new(false); // the iPad said it is leaving for another computer
+    let _ended = Ended { peer, device: &device, link, left: &left };
     crate::platform::set_status(crate::platform::Status::Connected(&device, if link == Link::Usb { "USB" } else { "Wi-Fi" }));
     // GNOME refuses new screencast sessions while the screen is locked: keep the link, let the iPad go
     // dark (SLEEP) and try again every second until the screen is unlocked or the iPad goes away
     let mut waiting = false;
-    let pipe = loop {
+    let pipe = hub.lend(loop {
         match hub.take_pipeline(&params, make_display) {
             Ok(p) => break p,
             Err(e) if crate::platform::display_retry_later(&e) => {
@@ -538,7 +540,7 @@ pub fn run(
             }
             Err(e) => return Err(e),
         }
-    };
+    });
     if waiting {
         eprintln!("{} screen unlocked: starting the stream", wall_clock());
     }
@@ -567,7 +569,6 @@ pub fn run(
     let udp: Mutex<Option<UdpTx>> = Mutex::new(None);
     let media = Media { udp: &udp, udp_seq: AtomicU64::new(0), key: udp_key, up_key, peer: peer_addr, input: Mutex::new(InputMerge::default()) };
     let alive = AtomicBool::new(true);
-    let left = AtomicBool::new(false);
     let stats = Mutex::new(Stats {
         link: if link == Link::Usb { "USB" } else { "Wi-Fi" },
         size: (params.width, params.height),
@@ -595,9 +596,7 @@ pub fn run(
         res.and(rres).and(ares)
     });
     *audio.capture.lock().unwrap() = None; // stop audio first: it unmutes the computer
-    stream.release_input(); // the client may have dropped mid-drag; the pipeline outlives the session
-    hub.return_pipeline(pipe); // kept briefly so a reconnect is quick
-    crate::knock::session_ended(peer, &device, link, left.load(Ordering::SeqCst));
+    drop(pipe); // kept briefly so a reconnect is quick (any early return above hands it back too)
     if left.load(Ordering::SeqCst) {
         return Err(Left.into());
     }
@@ -622,6 +621,21 @@ pub(crate) fn wall_clock() -> String {
             return String::new();
         }
         format!("{:02}:{:02}:{:02}", tm.hour, tm.min, tm.sec)
+    }
+}
+
+/// Tells the safety net that the session ended, however it ends (an early error too): a session that
+/// cleared it at its start must arm it again (see knock).
+struct Ended<'a> {
+    peer: Option<[u8; 32]>,
+    device: &'a str,
+    link: Link,
+    left: &'a AtomicBool,
+}
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        crate::knock::session_ended(self.peer, self.device, self.link, self.left.load(Ordering::SeqCst));
     }
 }
 
