@@ -3,6 +3,23 @@
 ## Done
 
 ### 2026-12-18
+- **Code review of the whole code (Claude + Codex), fixes 007–024** (to check on the device). Host: presses
+  reach the OS in order (a release overtaking its press over UDP/TCP left a button held), held buttons are
+  let go at every session's end (the pipeline outlives it), presses a client repeats from its previous
+  session no longer click; the UDP seq (the nonce) goes on across UDP setups of a session (a retry 15 s
+  after UDP_OFF reused it); a "no route" on a UDP send loses a datagram instead of the session; the display
+  cooldown holds after early errors and failed capture starts; a claim answers busy after 10 s instead of
+  hanging; one ScreenCaptureKit restart at a time, retried until it starts; the identity is never replaced
+  behind the user's back and is created 0600; one pairing question at a time; bitrate cap and Level 4.2
+  fallback fixed; usbmuxd requests time out. Client: HELLO first; video stays on TCP until UDP really
+  arrives (a host without UDP left the screen black); per-run UDP thread state; writes with their own lock
+  and a send timeout; one frame decoded at a time; timer, prompts, keyboard modifiers and automatic return
+  fixed; gestures in plain C with tests (three-finger lift no longer swipes); audio ring without overflow or
+  64-bit division per sample; parity checked. Fewer copies on both hot paths; shared encoder settings,
+  key codes and byte helpers; handshake vectors shared by host and client tests; clippy clean. Not done
+  (see Next): the items below and the Linux adapter's own findings.
+
+### 2026-12-18 (earlier)
 - **UDP: a gap that shows late still gets its NACKs** (to check on the device). First session with the
   parity / whole-frame NACK (03:17–04:20, 63 min, 3.75 Mbit/s on average): 13 lost frames (morning: 153 in
   76 min at 2 Mbit/s), p95 latency 20 ms (45), p99 40 ms (156). Of the 13, 10 had no datagram arrive and
@@ -288,6 +305,19 @@
 - **Jailbreak:** iPad 4 on iOS 10.3.4 with socket + AppSync Unified (h3lix RC6 failed at `uicache`).
 
 ## Next (agreed order)
+
+- **From the 2026-12-18 review, left for later.** macOS: checkMode/selectMode run on the main queue and
+  can block it (and the menu) for seconds while a display mode is configured — move off the main queue
+  after checking which calls need it; the pairing dialog has no timeout (now only one waits at a time).
+  Client: UDP that stops mid-session (after the first datagrams) is noticed only by the reassembly
+  watchdog — fall back to TCP after N seconds of silence. Linux adapter (developer's code): lock order of
+  `cur`/`applied` in Capture (deadlock on a bitrate change during a rebuild), appsrc `leaky-type=upstream`
+  drops the new frame, fps not capped by the client's max_fps, `failed` not atomic in linux_pw.c, bounds
+  of cursor/frame metadata, `then_some` unref of NULL in gst.rs, no recovery after a VA-API/x264 error,
+  RemoteDesktop session left running on a create_display error, gsettings run per keystroke and a
+  blocking D-Bus call per pointer move, PrepareForSleep polled, mute restored on another device, a new
+  monitor dropped when the scale is restored, fixed GstBuffer offsets (64-bit only); `Stream::release_input`
+  needs its Linux implementation (Input::release_all).
 
 1. ~~**"Switch / Charge only"**~~ tested 2026-12-15 (Mac + Linux).
 2. ~~**Host-initiated connection and switching**~~ done 2026-12-15 (knock, question on the iPad, "Show on
