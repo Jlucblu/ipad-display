@@ -56,6 +56,8 @@ static NSString *const kLastHostKey = @"ipd.lastHost"; // Bonjour name of the la
     NSDate *_sleepFrom;     // its period runs from here: the session start, a touch, "Continue"
     NSTimer *_sleepTimer;   // one shot at the warning, then once a second through the countdown
     UIAlertController *_sleepAlert;
+    UIAlertController *_promptAlert;
+    NSUInteger _answeredPrompts; // replies still awaiting ipdClientPromptFinished
     NSTimer *_cornerTick;   // once a second while the timer runs: the time left in the corner
     UILabel *_corner;       // top right: the timer and the battery
 }
@@ -266,7 +268,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
 
 - (void)tryAutoReturn {
     NSString *last = [NSUserDefaults.standardUserDefaults stringForKey:kLastHostKey];
-    if (_client.connected || _userDisconnected || _autoPending || !last) return;
+    if (_client.connected || _userDisconnected || _userConnecting || _picker.hasPendingSelection || _autoPending || !last) return;
     if (_lastAutoAttempt && -_lastAutoAttempt.timeIntervalSinceNow < 6) return; // one attempt at a time (setup takes seconds)
     _lastAutoAttempt = [NSDate date];
     _picker.autoConnectName = last;
@@ -337,6 +339,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
         _autoPending = YES;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
             self->_autoPending = NO;
+            if (self->_userConnecting || self->_picker.hasPendingSelection) return;
             if (self->_lastAutoConnect && -self->_lastAutoConnect.timeIntervalSinceNow < 5) return; // one at a time
             if (!self->_client.connected && !self->_userDisconnected) {
                 self->_lastAutoConnect = [NSDate date];
@@ -371,23 +374,42 @@ static const NSTimeInterval kBackgroundGrace = 30;
     [self showPicker];
 }
 
+- (void)showPrompt:(UIAlertController *)alert cancel:(NSString *)cancel accept:(NSString *)accept reply:(void (^)(BOOL))reply {
+    if (_promptAlert) {
+        _answeredPrompts++;
+        reply(NO);
+        return;
+    }
+    _promptAlert = alert;
+    __weak IPDViewController *weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
+    void (^answer)(BOOL) = ^(BOOL ok) {
+        IPDViewController *s = weakSelf;
+        if (!s || !s->_promptAlert || s->_promptAlert != weakAlert) return;
+        s->_promptAlert = nil;
+        s->_answeredPrompts++;
+        reply(ok);
+    };
+    [alert addAction:[UIAlertAction actionWithTitle:cancel style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { answer(NO); }]];
+    [alert addAction:[UIAlertAction actionWithTitle:accept style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { answer(YES); }]];
+    [self leaveDark];
+    UIViewController *top = self;
+    while (top.presentedViewController) top = top.presentedViewController;
+    [top presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)ipdClientSwitchRequestFrom:(NSString *)host reply:(void (^)(BOOL))reply {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(@"Cable connected to “%@”", nil), host]
                                                                message:NSLocalizedString(@"Show this computer's screen here?", nil)
                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Charge only", nil) style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { reply(NO); }]];
-    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Switch", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { reply(YES); }]];
-    [self presentViewController:a animated:YES completion:nil];
+    [self showPrompt:a cancel:NSLocalizedString(@"Charge only", nil) accept:NSLocalizedString(@"Switch", nil) reply:reply];
 }
 
 - (void)ipdClientKnockFrom:(NSString *)host reply:(void (^)(BOOL))reply {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:NSLocalizedString(@"“%@” wants to show its screen here", nil), host]
                                                                message:NSLocalizedString(@"Switch from the current computer?", nil)
                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Stay", nil) style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { reply(NO); }]];
-    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Switch", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { reply(YES); }]];
-    [self leaveDark]; // a question on a black screen would go unseen
-    [self presentViewController:a animated:YES completion:nil];
+    [self showPrompt:a cancel:NSLocalizedString(@"Stay", nil) accept:NSLocalizedString(@"Switch", nil) reply:reply];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -444,13 +466,16 @@ static const NSTimeInterval kBackgroundGrace = 30;
     UIAlertController *a = [UIAlertController alertControllerWithTitle:NSLocalizedString(@"New computer", nil)
                                                                message:msg
                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Cancel", nil) style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { reply(NO); }]];
-    [a addAction:[UIAlertAction actionWithTitle:NSLocalizedString(@"Allow", nil) style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { reply(YES); }]];
-    [self presentViewController:a animated:YES completion:nil];
+    [self showPrompt:a cancel:NSLocalizedString(@"Cancel", nil) accept:NSLocalizedString(@"Allow", nil) reply:reply];
 }
 
 - (void)ipdClientPromptFinished {
-    if ([self.presentedViewController isKindOfClass:UIAlertController.class]) [self dismissViewControllerAnimated:YES completion:nil];
+    if (_answeredPrompts) {
+        _answeredPrompts--;
+        return;
+    }
+    if (_promptAlert.presentingViewController) [_promptAlert dismissViewControllerAnimated:YES completion:nil];
+    _promptAlert = nil;
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }
@@ -522,7 +547,7 @@ static const NSTimeInterval kBackgroundGrace = 30;
 - (void)setSleepMinutes:(int)minutes {
     _sleepMinutes = minutes;
     [NSUserDefaults.standardUserDefaults setInteger:minutes forKey:kSleepMinutesKey];
-    _sleepFrom = [NSDate date];
+    _sleepFrom = _client.connected ? [NSDate date] : nil;
     [self armSleepTimer];
 }
 

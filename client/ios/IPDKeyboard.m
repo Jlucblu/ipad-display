@@ -13,6 +13,29 @@ enum {
 // same keys, so Cmd + «с» is Cmd+C). Returns 0 if there is no such key.
 static uint16_t hidForChar(unichar c, uint8_t *shift) {
     *shift = 0;
+    switch (c) {
+        case '!': *shift = 1; c = '1'; break;
+        case '@': *shift = 1; c = '2'; break;
+        case '#': *shift = 1; c = '3'; break;
+        case '$': *shift = 1; c = '4'; break;
+        case '%': *shift = 1; c = '5'; break;
+        case '^': *shift = 1; c = '6'; break;
+        case '&': *shift = 1; c = '7'; break;
+        case '*': *shift = 1; c = '8'; break;
+        case '(': *shift = 1; c = '9'; break;
+        case ')': *shift = 1; c = '0'; break;
+        case '_': *shift = 1; c = '-'; break;
+        case '+': *shift = 1; c = '='; break;
+        case '{': *shift = 1; c = '['; break;
+        case '}': *shift = 1; c = ']'; break;
+        case '|': *shift = 1; c = '\\'; break;
+        case ':': *shift = 1; c = ';'; break;
+        case '"': *shift = 1; c = '\''; break;
+        case '<': *shift = 1; c = ','; break;
+        case '>': *shift = 1; c = '.'; break;
+        case '?': *shift = 1; c = '/'; break;
+        case '~': *shift = 1; c = '`'; break;
+    }
     if (c >= 'a' && c <= 'z') return 0x04 + (c - 'a');
     if (c >= 'A' && c <= 'Z') { *shift = 1; return 0x04 + (c - 'A'); }
     if (c >= '1' && c <= '9') return 0x1E + (c - '1');
@@ -119,6 +142,10 @@ static uint16_t hidForChar(unichar c, uint8_t *shift) {
 
 - (void)press:(uint16_t)hid shift:(uint8_t)shift {
     [_client sendKey:hid modifiers:_mods | (shift ? MOD_SHIFT : 0)];
+    [self resetMods];
+}
+
+- (void)resetMods {
     if (_mods) { _mods = 0; [self refreshMods]; } // one-shot
 }
 
@@ -135,6 +162,7 @@ static uint16_t hidForChar(unichar c, uint8_t *shift) {
         if (hid) { [self press:hid shift:shift]; return; }
     }
     [_client sendKeyText:text];
+    [self resetMods];
 }
 
 - (void)deleteBackward { [self press:HID_BACKSPACE shift:0]; }

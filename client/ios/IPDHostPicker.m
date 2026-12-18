@@ -205,7 +205,7 @@ static NSString *sleepLabel(int minutes) {
 
 - (void)netServiceDidResolveAddress:(NSNetService *)s {
     [_table reloadData];
-    BOOL autoPick = !self.connected && self.autoConnectName && [s.name isEqualToString:self.autoConnectName];
+    BOOL autoPick = !_pending && !self.connected && self.autoConnectName && [s.name isEqualToString:self.autoConnectName];
     if (s == _pending || autoPick) {
         BOOL byUser = s == _pending;
         _pending = nil;
@@ -229,14 +229,19 @@ static NSString *sleepLabel(int minutes) {
     return idHex && [IPDSecure.shared isTrustedKeyPrefix:idHex];
 }
 
+- (BOOL)hasPendingSelection { return _pending != nil; }
+
 - (void)autoConnectIfVisible {
-    if (!self.autoConnectName || self.connected) return;
+    if (_pending || !self.autoConnectName || self.connected) return;
     for (NSNetService *s in _services) {
-        if ([s.name isEqualToString:self.autoConnectName] && s.hostName && s.port > 0) {
+        if (![s.name isEqualToString:self.autoConnectName]) continue;
+        if (!s.hostName || s.port <= 0) {
+            [s resolveWithTimeout:5];
+        } else {
             self.autoConnectName = nil;
             if (self.onConnect) self.onConnect(s.hostName, (uint16_t)s.port, s.name, NO);
-            return;
         }
+        return;
     }
 }
 
@@ -295,6 +300,10 @@ static NSString *sleepLabel(int minutes) {
     }
     if (ip.row >= (NSInteger)_services.count) return;
     NSNetService *s = _services[ip.row];
+    self.autoConnectName = nil;
+    NSNetService *old = _pending;
+    _pending = nil;
+    [old stop];
     self.message = [NSString stringWithFormat:NSLocalizedString(@"Connecting to %@…", nil), s.name];
     if (s.hostName && s.port > 0) {
         if (self.onConnect) self.onConnect(s.hostName, (uint16_t)s.port, s.name, YES);

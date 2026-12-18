@@ -18,7 +18,8 @@
 // The app is in front: the panel browses whenever it is shown (set by the app on background / foreground).
 @property (nonatomic) BOOL foreground;
 - (void)startBrowsing;
-// Connects (as automatic) to autoConnectName if that computer is already listed and resolved.
+@property (nonatomic, readonly) BOOL hasPendingSelection;
+// Connect to the listed computer or retry resolving its address.
 - (void)autoConnectIfVisible;
 - (void)stopBrowsing;
 @end
