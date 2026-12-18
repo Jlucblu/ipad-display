@@ -799,31 +799,7 @@ static BOOL isLoopbackPeer(int fd) {
     }
     BOOL paired = NO;
     if (ok) {
-        uint8_t t[14 + 32 * 6 + 32 * 4];
-        size_t tl = 14;
-        memcpy(t, "ipad-display/1", 14);
-        const uint8_t *parts[6] = {spk, epk, hs, he, nc, nh};
-        for (int i = 0; i < 6; i++) { memcpy(t + tl, parts[i], 32); tl += 32; }
-        size_t transcript = tl;
-        ipd_x25519(t + tl, esk, he); tl += 32; // eph·eph
-        ipd_x25519(t + tl, ssk, hs); tl += 32; // static·static
-        ipd_x25519(t + tl, esk, hs); tl += 32; // C eph · H static
-        ipd_x25519(t + tl, ssk, he); tl += 32; // C static · H eph
-        uint8_t k[64];
-        ipd_blake2b(k, 64, t, tl);
-        ipd_cipher_init(tx, k);
-        ipd_cipher_init(rx, k + 32);
-        ipd_wipe(k, 64);
-
-        uint8_t sasIn[3 + sizeof t];
-        memcpy(sasIn, "sas", 3);
-        memcpy(sasIn + 3, t, transcript);
-        uint8_t sas[8];
-        ipd_blake2b(sas, 8, sasIn, 3 + transcript);
-        ipd_wipe(t, sizeof t);
-        uint64_t v = 0;
-        for (int i = 0; i < 8; i++) v = v << 8 | sas[i];
-        uint32_t code = (uint32_t)(v % 1000000);
+        uint32_t code = ipd_derive_session(tx, rx, ssk, spk, esk, epk, hs, he, nc, nh);
 
         BOOL known = [IPDSecure.shared trustedNameForKey:hs] != nil;
         NSString *name = *hostName;

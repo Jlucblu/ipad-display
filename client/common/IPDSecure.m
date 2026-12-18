@@ -31,6 +31,38 @@ void ipd_x25519(uint8_t shared[32], const uint8_t sk[32], const uint8_t pk[32]) 
 void ipd_blake2b(uint8_t *out, size_t outLen, const uint8_t *msg, size_t len) { crypto_blake2b(out, outLen, msg, len); }
 void ipd_wipe(void *p, size_t n) { crypto_wipe(p, n); }
 
+uint32_t ipd_derive_session(IPDCipher *tx, IPDCipher *rx,
+                            const uint8_t ssk[32], const uint8_t spk[32],
+                            const uint8_t esk[32], const uint8_t epk[32],
+                            const uint8_t hs[32], const uint8_t he[32],
+                            const uint8_t nc[32], const uint8_t nh[32]) {
+    uint8_t t[14 + 32 * 6 + 32 * 4];
+    size_t tl = 14;
+    memcpy(t, "ipad-display/1", 14);
+    const uint8_t *parts[6] = {spk, epk, hs, he, nc, nh};
+    for (int i = 0; i < 6; i++) { memcpy(t + tl, parts[i], 32); tl += 32; }
+    size_t transcript = tl;
+    ipd_x25519(t + tl, esk, he); tl += 32; // eph·eph
+    ipd_x25519(t + tl, ssk, hs); tl += 32; // static·static
+    ipd_x25519(t + tl, esk, hs); tl += 32; // C eph · H static
+    ipd_x25519(t + tl, ssk, he); tl += 32; // C static · H eph
+    uint8_t k[64];
+    ipd_blake2b(k, 64, t, tl);
+    ipd_cipher_init(tx, k);
+    ipd_cipher_init(rx, k + 32);
+    ipd_wipe(k, 64);
+
+    uint8_t sasIn[3 + sizeof t];
+    memcpy(sasIn, "sas", 3);
+    memcpy(sasIn + 3, t, transcript);
+    uint8_t sas[8];
+    ipd_blake2b(sas, 8, sasIn, 3 + transcript);
+    ipd_wipe(t, sizeof t);
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v = v << 8 | sas[i];
+    return (uint32_t)(v % 1000000);
+}
+
 void ipd_udp_key(uint8_t out[32], const uint8_t k[32]) {
     uint8_t msg[9 + 32];
     memcpy(msg, "ipd-udp/1", 9);

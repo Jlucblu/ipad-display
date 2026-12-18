@@ -19,6 +19,13 @@ void ipd_x25519(uint8_t shared[32], const uint8_t sk[32], const uint8_t pk[32]);
 void ipd_blake2b(uint8_t *out, size_t outLen, const uint8_t *msg, size_t len);
 void ipd_wipe(void *p, size_t n);
 
+// Initializes both client ciphers and returns the pairing code. hs and he are host public keys.
+uint32_t ipd_derive_session(IPDCipher *tx, IPDCipher *rx,
+                            const uint8_t ssk[32], const uint8_t spk[32],
+                            const uint8_t esk[32], const uint8_t epk[32],
+                            const uint8_t hs[32], const uint8_t he[32],
+                            const uint8_t nc[32], const uint8_t nh[32]);
+
 // UDP media: key from the host→client key, and in-place opening of one datagram
 // (u64 BE seq · ciphertext · tag). On success *body points into dg.
 void ipd_udp_key(uint8_t out[32], const uint8_t hostToClientKey[32]);

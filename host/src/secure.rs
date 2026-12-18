@@ -256,6 +256,40 @@ impl Rx {
     }
 }
 
+// Returns client→host, host→client and the pairing code.
+fn derive_session(
+    c_static: &[u8; 32],
+    c_eph: &[u8; 32],
+    (static_sk, static_pk): (&[u8; 32], &[u8; 32]),
+    (eph_sk, eph_pk): (&[u8; 32], &[u8; 32]),
+    n_c: &[u8],
+    n_h: &[u8; 32],
+) -> (Cipher, Cipher, u64) {
+    let mut t = Vec::with_capacity(14 + 32 * 6);
+    t.extend_from_slice(b"ipad-display/1");
+    for part in [&c_static[..], c_eph, static_pk, eph_pk, n_c, n_h] {
+        t.extend_from_slice(part);
+    }
+    let mut km = t.clone();
+    for s in [dh(eph_sk, c_eph), dh(static_sk, c_static), dh(static_sk, c_eph), dh(eph_sk, c_static)] {
+        km.extend_from_slice(&s);
+    }
+    let mut k = [0u8; 64];
+    blake2b(&mut k, &km);
+    unsafe { ffi::crypto_wipe(km.as_mut_ptr(), km.len()) };
+    let rx_c = Cipher::new(&k[..32]);
+    let tx_c = Cipher::new(&k[32..]);
+    unsafe { ffi::crypto_wipe(k.as_mut_ptr(), 64) };
+
+    let mut sas_in = b"sas".to_vec();
+    sas_in.extend_from_slice(&t);
+    let mut sas = [0u8; 8];
+    blake2b(&mut sas, &sas_in);
+    let code = u64::from_be_bytes(sas) % 1_000_000;
+
+    (rx_c, tx_c, code)
+}
+
 /// The host's long-term key, the devices it trusts and how it treats new ones.
 pub struct Security {
     sk: [u8; 32],
@@ -370,27 +404,9 @@ impl Security {
         }
         write_msg(&mut **tx, h2c::SEC_NONCE, &[&n_h])?;
 
-        let mut t = Vec::with_capacity(14 + 32 * 6);
-        t.extend_from_slice(b"ipad-display/1");
-        for part in [&c_static[..], &c_eph, &self.pk, &eph_pk, &n_c, &n_h] {
-            t.extend_from_slice(part);
-        }
-        let mut km = t.clone();
-        for s in [dh(&eph_sk, &c_eph), dh(&self.sk, &c_static), dh(&self.sk, &c_eph), dh(&eph_sk, &c_static)] {
-            km.extend_from_slice(&s);
-        }
-        let mut k = [0u8; 64];
-        blake2b(&mut k, &km);
-        unsafe { ffi::crypto_wipe(km.as_mut_ptr(), km.len()) };
-        let mut rx_c = Cipher::new(&k[..32]);
-        let mut tx_c = Cipher::new(&k[32..]);
-        unsafe { ffi::crypto_wipe(k.as_mut_ptr(), 64) };
-
-        let mut sas_in = b"sas".to_vec();
-        sas_in.extend_from_slice(&t);
-        let mut sas = [0u8; 8];
-        blake2b(&mut sas, &sas_in);
-        let code = u64::from_be_bytes(sas) % 1_000_000;
+        let (mut rx_c, mut tx_c, code) = derive_session(
+            &c_static, &c_eph, (&self.sk, &self.pk), (&eph_sk, &eph_pk), &n_c, &n_h,
+        );
 
         let known = self.trusted_name(&c_static).is_some();
         let accepted = known || self.ask(&peer_name, code);
@@ -437,6 +453,41 @@ impl Security {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_bytes_match_the_client() {
+        let c_static = public_key(&[1; 32]);
+        let c_eph = public_key(&[2; 32]);
+        let h_static = public_key(&[3; 32]);
+        let h_eph = public_key(&[4; 32]);
+        let (mut rx, tx, code) = derive_session(
+            &c_static, &c_eph, (&[3; 32], &h_static), (&[4; 32], &h_eph), &[5; 32], &[6; 32],
+        );
+        assert_eq!(hex(&rx.key), "ab1ab093317e2d80e7062971b4128183fcfd17b1042b44ad59762f2d91522f9d");
+        assert_eq!(hex(&tx.key), "038cbafe163d4f39c7e587e4acb5be519693068ed904e553aac725ec28a242c9");
+        assert_eq!(code, 315379);
+        let mut sender = Cipher::new(&rx.key);
+        for i in 0..3 {
+            let body = sender.seal(0x21, &[b"hello"])[4..].to_vec();
+            if i == 0 {
+                assert_eq!(hex(&body), "e5989843a3a110e8c50df6d8e6fcd6e997ceb13a0929");
+            }
+            let (ty, payload) = rx.open(body).unwrap();
+            assert_eq!(ty, 0x21);
+            assert_eq!(&payload[..], b"hello");
+        }
+    }
+
+    #[test]
+    fn cipher_rejects_bad_tag_and_out_of_order_message() {
+        let key = [7; 32];
+        let mut tx = Cipher::new(&key);
+        let mut first = tx.seal(42, &[b"frame"])[4..].to_vec();
+        let second = tx.seal(42, &[b"frame"])[4..].to_vec();
+        *first.last_mut().unwrap() ^= 1;
+        assert!(Cipher::new(&key).open(first).is_err());
+        assert!(Cipher::new(&key).open(second).is_err());
+    }
 
     #[test]
     fn open_keeps_payload_in_place() {
